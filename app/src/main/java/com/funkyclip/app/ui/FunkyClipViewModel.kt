@@ -1,0 +1,484 @@
+package com.funkyclip.app.ui
+
+import android.app.Application
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.funkyclip.app.core.ClipValidator
+import com.funkyclip.app.core.ErrorClassifier
+import com.funkyclip.app.core.ErrorLogStore
+import com.funkyclip.app.core.PrefsStore
+import com.funkyclip.app.core.ReplayRanker
+import com.funkyclip.app.core.StorageHelper
+import com.funkyclip.app.core.YouTubeUrlValidator
+import com.funkyclip.app.data.AppScreen
+import com.funkyclip.app.data.AspectRatioOption
+import com.funkyclip.app.data.ClipDraft
+import com.funkyclip.app.data.QueueProgressState
+import com.funkyclip.app.data.VideoMetadata
+import com.funkyclip.app.data.YouTubeRepository
+import com.funkyclip.app.service.DownloadForegroundService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class FunkyUiState(
+    val currentScreen: AppScreen = AppScreen.HOME,
+    val previousScreen: AppScreen = AppScreen.HOME,
+
+    // Screen 1: Home
+    val urlInput: String = "",
+    val urlError: String? = null,
+    val isFetching: Boolean = false,
+    val fetchError: ErrorClassifier.ClassifiedError? = null,
+    val videoMetadata: VideoMetadata? = null,
+    val sharedBannerText: String? = null,
+
+    // Screen 2: Clip Settings
+    val clipCountInput: String = "3",
+    val targetLengthSeconds: Long = 30L,
+    val aspectRatio: AspectRatioOption = AspectRatioOption.ORIGINAL_16_9,
+
+    // Screen 3: Clip List
+    val clips: List<ClipDraft> = emptyList(),
+    val clipErrors: Map<String, String> = emptyMap(),
+    val capacityWarning: String? = null,
+    val listNotice: String? = null,
+
+    // Diagnostics & Storage
+    val freeStorageBytes: Long = 0L,
+    val tempStorageBytes: Long = 0L,
+    val ytDlpVersion: String = "Checking...",
+    val ytDlpLastUpdated: String = "Never updated (bundled)",
+    val isUpdatingYtDlp: Boolean = false,
+    val ytDlpUpdateMessage: String? = null,
+    val errorLogText: String = "",
+    val deviceAbi: String = Build.SUPPORTED_ABIS.joinToString(", ").ifBlank { "unknown" },
+    val androidVersionLabel: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+) {
+    val isUrlValid: Boolean
+        get() = YouTubeUrlValidator.isValid(urlInput)
+
+    val requestedClipCount: Int
+        get() = clipCountInput.toIntOrNull()?.coerceAtLeast(1) ?: 0
+
+    val previewCapacityWarning: String?
+        get() {
+            val meta = videoMetadata ?: return null
+            if (requestedClipCount <= 0) return null
+            val maxFit = ReplayRanker.maxClipsThatFit(meta.durationSeconds, targetLengthSeconds)
+            return ReplayRanker.buildCapacityWarning(
+                requestedCount = requestedClipCount,
+                actualCount = maxFit,
+                clipLengthSeconds = targetLengthSeconds,
+                videoDurationSeconds = meta.durationSeconds
+            )
+        }
+
+    val totalClipDurationSeconds: Long
+        get() = clips.sumOf { it.durationSeconds }
+
+    val estimatedTotalSizeMb: Long
+        get() = clips.sumOf {
+            ClipValidator.estimateSizeMb(it.durationSeconds, aspectRatio.isVerticalCrop)
+        }
+
+    val canDownloadAll: Boolean
+        get() = clips.isNotEmpty() && clipErrors.isEmpty()
+}
+
+class FunkyClipViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _uiState = MutableStateFlow(FunkyUiState())
+    val uiState: StateFlow<FunkyUiState> = _uiState.asStateFlow()
+
+    val queueState: StateFlow<QueueProgressState> = DownloadForegroundService.queueState
+
+    init {
+        refreshDiagnostics()
+        viewModelScope.launch {
+            YouTubeRepository.ensureInitialized(getApplication())
+            refreshDiagnostics()
+        }
+    }
+
+    fun onSharedTextReceived(sharedText: String) {
+        val extracted = YouTubeUrlValidator.extractFirstYouTubeUrl(sharedText) ?: return
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.HOME,
+                urlInput = extracted,
+                urlError = null,
+                fetchError = null,
+                sharedBannerText = "Link received from YouTube — fetching details..."
+            )
+        }
+        fetchVideo()
+    }
+
+    fun onUrlChanged(value: String) {
+        val trimmed = value.trim()
+        val error = when {
+            trimmed.isEmpty() -> null
+            !YouTubeUrlValidator.isValid(trimmed) -> "Enter a valid YouTube or youtu.be link."
+            else -> null
+        }
+        _uiState.update {
+            it.copy(
+                urlInput = value,
+                urlError = error,
+                fetchError = null,
+                sharedBannerText = null
+            )
+        }
+    }
+
+    fun clearUrl() {
+        _uiState.update {
+            it.copy(
+                urlInput = "",
+                urlError = null,
+                fetchError = null,
+                videoMetadata = null,
+                sharedBannerText = null,
+                clips = emptyList(),
+                clipErrors = emptyMap(),
+                capacityWarning = null
+            )
+        }
+    }
+
+    fun fetchVideo() {
+        val rawUrl = _uiState.value.urlInput.trim()
+        if (!YouTubeUrlValidator.isValid(rawUrl)) {
+            _uiState.update { it.copy(urlError = "Enter a valid YouTube or youtu.be link.") }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isFetching = true,
+                fetchError = null,
+                urlError = null,
+                videoMetadata = null,
+                clips = emptyList(),
+                clipErrors = emptyMap(),
+                capacityWarning = null
+            )
+        }
+
+        viewModelScope.launch {
+            val result = YouTubeRepository.fetchVideoMetadata(getApplication(), rawUrl)
+            result.fold(
+                onSuccess = { meta ->
+                    _uiState.update {
+                        it.copy(
+                            isFetching = false,
+                            videoMetadata = meta,
+                            sharedBannerText = null
+                        )
+                    }
+                    refreshDiagnostics()
+                },
+                onFailure = { throwable ->
+                    val classified = ErrorClassifier.classify(
+                        throwable.message ?: "Failed to fetch video info."
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isFetching = false,
+                            fetchError = classified,
+                            sharedBannerText = null
+                        )
+                    }
+                    refreshDiagnostics()
+                }
+            )
+        }
+    }
+
+    fun openClipSettings() {
+        if (_uiState.value.videoMetadata != null) {
+            _uiState.update {
+                it.copy(
+                    previousScreen = it.currentScreen,
+                    currentScreen = AppScreen.CLIP_SETTINGS
+                )
+            }
+            refreshDiagnostics()
+        }
+    }
+
+    fun onClipCountChanged(raw: String) {
+        val digitsOnly = raw.filter { it.isDigit() }
+        _uiState.update { it.copy(clipCountInput = digitsOnly) }
+    }
+
+    fun onTargetLengthChanged(seconds: Long) {
+        val clamped = seconds.coerceIn(
+            ClipValidator.MIN_CLIP_SECONDS,
+            ClipValidator.MAX_CLIP_SECONDS
+        )
+        _uiState.update { it.copy(targetLengthSeconds = clamped) }
+    }
+
+    fun onAspectRatioChanged(option: AspectRatioOption) {
+        _uiState.update { it.copy(aspectRatio = option) }
+    }
+
+    fun generateClipList() {
+        val state = _uiState.value
+        val meta = state.videoMetadata ?: return
+        val requested = state.requestedClipCount.coerceAtLeast(1)
+        val length = state.targetLengthSeconds.coerceIn(
+            ClipValidator.MIN_CLIP_SECONDS,
+            ClipValidator.MAX_CLIP_SECONDS
+        )
+
+        val ranking = if (meta.hasReplayData) {
+            ReplayRanker.rankTopWindows(
+                heatmap = meta.heatmap,
+                videoDurationSeconds = meta.durationSeconds,
+                requestedCount = requested,
+                clipLengthSeconds = length
+            )
+        } else {
+            ReplayRanker.generateManualStarterWindows(
+                videoDurationSeconds = meta.durationSeconds,
+                requestedCount = requested,
+                clipLengthSeconds = length
+            )
+        }
+
+        val generatedClips = ranking.windows.mapIndexed { index, window ->
+            ClipDraft(
+                id = UUID.randomUUID().toString(),
+                number = index + 1,
+                startSeconds = window.startSeconds,
+                endSeconds = window.endSeconds,
+                isPeakReplay = meta.hasReplayData && window.averageScore > 0.0,
+                avgReplayScore = window.averageScore
+            )
+        }
+
+        val errors = validateDrafts(generatedClips, meta.durationSeconds)
+        _uiState.update {
+            it.copy(
+                clips = generatedClips,
+                clipErrors = errors,
+                capacityWarning = ranking.capacityWarning,
+                listNotice = null,
+                previousScreen = AppScreen.CLIP_SETTINGS,
+                currentScreen = AppScreen.CLIP_LIST
+            )
+        }
+        refreshDiagnostics()
+    }
+
+    fun addClip() {
+        val state = _uiState.value
+        val meta = state.videoMetadata ?: return
+        val entries = state.clips.map {
+            ClipValidator.RangeEntry(it.id, it.number, it.startSeconds, it.endSeconds)
+        }
+        val slot = ClipValidator.findNextFreeSlot(
+            existing = entries,
+            videoDurationSeconds = meta.durationSeconds,
+            preferredLength = state.targetLengthSeconds
+        )
+        if (slot == null) {
+            _uiState.update {
+                it.copy(listNotice = "No free 15s+ slot left in this video. Shorten or delete a clip first.")
+            }
+            return
+        }
+
+        val updated = renumberClips(
+            state.clips + ClipDraft(
+                id = UUID.randomUUID().toString(),
+                number = state.clips.size + 1,
+                startSeconds = slot.first,
+                endSeconds = slot.second,
+                isPeakReplay = false
+            )
+        )
+        _uiState.update {
+            it.copy(
+                clips = updated,
+                clipErrors = validateDrafts(updated, meta.durationSeconds),
+                listNotice = null
+            )
+        }
+    }
+
+    fun deleteClip(clipId: String) {
+        val state = _uiState.value
+        val meta = state.videoMetadata ?: return
+        val updated = renumberClips(state.clips.filterNot { it.id == clipId })
+        _uiState.update {
+            it.copy(
+                clips = updated,
+                clipErrors = validateDrafts(updated, meta.durationSeconds),
+                listNotice = null
+            )
+        }
+    }
+
+    fun updateClipRange(clipId: String, startSeconds: Long, endSeconds: Long) {
+        val state = _uiState.value
+        val meta = state.videoMetadata ?: return
+        val updated = state.clips.map { clip ->
+            if (clip.id == clipId) {
+                clip.copy(
+                    startSeconds = startSeconds.coerceAtLeast(0L),
+                    endSeconds = endSeconds.coerceAtLeast(0L),
+                    isPeakReplay = false
+                )
+            } else clip
+        }
+        _uiState.update {
+            it.copy(
+                clips = updated,
+                clipErrors = validateDrafts(updated, meta.durationSeconds),
+                listNotice = null
+            )
+        }
+    }
+
+    fun startDownloads() {
+        val state = _uiState.value
+        val meta = state.videoMetadata ?: return
+        val errors = validateDrafts(state.clips, meta.durationSeconds)
+        if (state.clips.isEmpty() || errors.isNotEmpty()) {
+            _uiState.update { it.copy(clipErrors = errors) }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                previousScreen = AppScreen.CLIP_LIST,
+                currentScreen = AppScreen.DOWNLOAD_PROGRESS
+            )
+        }
+        DownloadForegroundService.startQueue(
+            context = getApplication(),
+            metadata = meta,
+            clips = state.clips,
+            aspectRatio = state.aspectRatio
+        )
+    }
+
+    fun retryClip(clipId: String) {
+        DownloadForegroundService.retryClip(getApplication(), clipId)
+    }
+
+    fun cancelAllDownloads() {
+        DownloadForegroundService.cancelAll(getApplication())
+    }
+
+    fun backToHomeAfterComplete() {
+        DownloadForegroundService.resetState()
+        _uiState.update { it.copy(currentScreen = AppScreen.HOME) }
+        refreshDiagnostics()
+    }
+
+    fun navigateBack() {
+        _uiState.update {
+            val target = when (it.currentScreen) {
+                AppScreen.HOME -> AppScreen.HOME
+                AppScreen.CLIP_SETTINGS -> AppScreen.HOME
+                AppScreen.CLIP_LIST -> AppScreen.CLIP_SETTINGS
+                AppScreen.DOWNLOAD_PROGRESS -> AppScreen.CLIP_LIST
+                AppScreen.SETTINGS -> it.previousScreen.takeIf { prev -> prev != AppScreen.SETTINGS }
+                    ?: AppScreen.HOME
+            }
+            it.copy(currentScreen = target)
+        }
+        refreshDiagnostics()
+    }
+
+    fun openSettings() {
+        refreshDiagnostics()
+        _uiState.update {
+            it.copy(
+                previousScreen = it.currentScreen,
+                currentScreen = AppScreen.SETTINGS
+            )
+        }
+    }
+
+    fun updateYtDlp() {
+        if (_uiState.value.isUpdatingYtDlp) return
+        _uiState.update {
+            it.copy(
+                isUpdatingYtDlp = true,
+                ytDlpUpdateMessage = "Checking for yt-dlp updates..."
+            )
+        }
+        viewModelScope.launch {
+            val result = YouTubeRepository.updateYtDlp(getApplication())
+            result.fold(
+                onSuccess = { message ->
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingYtDlp = false,
+                            ytDlpUpdateMessage = message,
+                            ytDlpVersion = YouTubeRepository.getInstalledVersion(getApplication()),
+                            ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(getApplication())
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    val classified = ErrorClassifier.classify(error.message ?: "Update failed.")
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingYtDlp = false,
+                            ytDlpUpdateMessage = "Update failed: ${classified.headline}"
+                        )
+                    }
+                }
+            )
+            refreshDiagnostics()
+        }
+    }
+
+    fun cleanTempFiles(): Long {
+        val freed = StorageHelper.cleanTempDir(getApplication())
+        refreshDiagnostics()
+        return freed
+    }
+
+    fun clearErrorLog() {
+        ErrorLogStore.clear(getApplication())
+        refreshDiagnostics()
+    }
+
+    fun refreshDiagnostics() {
+        val ctx = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                freeStorageBytes = StorageHelper.getAvailableBytes(ctx),
+                tempStorageBytes = StorageHelper.getTempDirSizeBytes(ctx),
+                errorLogText = ErrorLogStore.readAll(ctx),
+                ytDlpVersion = YouTubeRepository.getInstalledVersion(ctx),
+                ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(ctx)
+            )
+        }
+    }
+
+    private fun renumberClips(list: List<ClipDraft>): List<ClipDraft> {
+        return list.mapIndexed { idx, clip -> clip.copy(number = idx + 1) }
+    }
+
+    private fun validateDrafts(list: List<ClipDraft>, videoDurationSeconds: Long): Map<String, String> {
+        return ClipValidator.validateClipList(
+            clips = list.map {
+                ClipValidator.RangeEntry(it.id, it.number, it.startSeconds, it.endSeconds)
+            },
+            videoDurationSeconds = videoDurationSeconds
+        )
+    }
+}

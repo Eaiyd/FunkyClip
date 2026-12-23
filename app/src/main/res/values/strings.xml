@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FunkyClip</string>
+    <string name="notification_channel_name">Clip Downloads</string>
+    <string name="notification_channel_desc">Shows progress while FunkyClip downloads and saves video clips.</string>
+</resources>

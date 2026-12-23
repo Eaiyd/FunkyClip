@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path
+        name="downloads"
+        path="Download/FunkyClip/" />
+    <cache-path
+        name="temp_clips"
+        path="funkyclip_tmp/" />
+</paths>
