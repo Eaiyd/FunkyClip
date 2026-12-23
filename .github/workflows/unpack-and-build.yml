@@ -21,11 +21,20 @@ jobs:
         with:
           ref: ${{ github.head_ref || github.ref_name }}
 
-      - name: Unpack FunkyClip Step 1 files if bootstrap script is present
+      - name: Unpack FunkyClip Step 1 files if bundle is present
         run: |
-          if [ -f "bootstrap_funkyclip.py" ]; then
-            python3 bootstrap_funkyclip.py
-            rm -f "bootstrap_funkyclip.py"
+          if [ -f "funkyclip_bundle.txt" ]; then
+            python3 - << 'PYEOF'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("funkyclip_bundle.txt").read_text(encoding="utf-8"))
+          for rel, content in data.items():
+              target = Path(rel)
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_text(content, encoding="utf-8")
+          print(f"Unpacked {len(data)} files.")
+          PYEOF
+            rm -f "funkyclip_bundle.txt"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
