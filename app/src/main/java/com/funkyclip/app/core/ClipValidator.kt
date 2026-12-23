@@ -139,7 +139,7 @@ object ClipValidator {
         val cleanTitle = title
             .replace(Regex("[^A-Za-z0-9 _-]+"), "")
             .trim()
-            .replace(Regex("\s+"), "_")
+            .replace(Regex("\\s+"), "_")
             .take(36)
             .ifEmpty { "clip_$videoId" }
         val startTag = TimeUtils.formatTimestamp(startSeconds).replace(':', '-')
