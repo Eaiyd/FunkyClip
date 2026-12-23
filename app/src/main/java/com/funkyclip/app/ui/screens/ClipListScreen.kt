@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -75,7 +76,8 @@ fun ClipListScreen(
     onAddClip: () -> Unit,
     onDeleteClip: (String) -> Unit,
     onUpdateClipRange: (clipId: String, startSec: Long, endSec: Long) -> Unit,
-    onStartDownloads: () -> Unit
+    onStartDownloads: () -> Unit,
+    onPreviewMoment: (videoUrl: String, startSeconds: Long) -> Unit
 ) {
     val meta = state.videoMetadata ?: return
     val haptics = LocalHapticFeedback.current
@@ -250,6 +252,7 @@ fun ClipListScreen(
                     clip = clip,
                     videoDurationSeconds = meta.durationSeconds,
                     errorText = errorText,
+                    onPreview = { onPreviewMoment(meta.canonicalUrl, clip.startSeconds) },
                     onDelete = { onDeleteClip(clip.id) },
                     onAdjustStart = { delta ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -457,6 +460,7 @@ private fun ClipDraftCard(
     clip: ClipDraft,
     videoDurationSeconds: Long,
     errorText: String?,
+    onPreview: () -> Unit,
     onDelete: () -> Unit,
     onAdjustStart: (Long) -> Unit,
     onAdjustEnd: (Long) -> Unit,
@@ -494,15 +498,27 @@ private fun ClipDraftCard(
                         accentColor = if (errorText == null) FunkyColors.TextSecondary else FunkyColors.Error
                     )
                 }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Delete clip",
-                        tint = FunkyColors.TextSecondary
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onPreview,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Preview clip moment",
+                            tint = FunkyColors.Cyan
+                        )
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Delete clip",
+                            tint = FunkyColors.TextSecondary
+                        )
+                    }
                 }
             }
 

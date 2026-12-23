@@ -2,6 +2,7 @@ package com.funkyclip.app.data
 
 import android.content.Context
 import com.funkyclip.app.core.ClipValidator
+import com.funkyclip.app.core.ErrorClassifier
 import com.funkyclip.app.core.ErrorLogStore
 import com.funkyclip.app.core.PrefsStore
 import com.funkyclip.app.core.ReplayRanker
@@ -20,11 +21,8 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Full on-device yt-dlp + FFmpeg engine wrapper supporting:
- * - Metadata + "Most replayed" heatmap extraction via --dump-single-json
- * - Section downloading with audio via --download-sections
- * - Optional center-crop 9:16 via bundled libffmpeg.so
- * - Safe cancellation of active yt-dlp and FFmpeg processes
+ * Full on-device yt-dlp + FFmpeg engine wrapper with automatic self-healing repair
+ * if the extracted yt-dlp archive ever hits EOFError / zipimport corruption.
  */
 object YouTubeRepository {
 
@@ -51,6 +49,39 @@ object YouTubeRepository {
             } catch (e: Exception) {
                 initError = e.message ?: e.javaClass.simpleName
                 ErrorLogStore.append(context, "INIT", e.stackTraceToString())
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Deletes any corrupted/truncated yt-dlp runtime files and re-extracts a fresh copy
+     * from the APK so EOFError / zipimport failures self-heal automatically.
+     */
+    suspend fun repairYtDlpRuntime(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        initMutex.withLock {
+            try {
+                val appCtx = context.applicationContext
+                val candidates = listOf(
+                    File(appCtx.noBackupFilesDir, "youtubedl-android/yt-dlp"),
+                    File(appCtx.noBackupFilesDir, "youtubedl-android/packages"),
+                    File(appCtx.filesDir, "youtubedl-android/yt-dlp")
+                )
+                candidates.forEach { dir ->
+                    if (dir.exists()) dir.deleteRecursively()
+                }
+                isInitialized = false
+                YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx)
+                isInitialized = true
+                initError = null
+                val version = getInstalledVersion(appCtx)
+                ErrorLogStore.append(appCtx, "REPAIR_YTDLP", "Re-extracted clean yt-dlp runtime ($version).")
+                Result.success("Repaired yt-dlp engine ($version)")
+            } catch (e: Exception) {
+                isInitialized = false
+                initError = e.message ?: e.javaClass.simpleName
+                ErrorLogStore.append(context, "REPAIR_YTDLP_FAILED", e.stackTraceToString())
                 Result.failure(e)
             }
         }
@@ -83,6 +114,10 @@ object YouTubeRepository {
             }
             Result.success(message)
         } catch (e: Exception) {
+            // If update left a partial/corrupted zip archive, wipe and repair cleanly
+            if (ErrorClassifier.isCorruptedRuntime(e.message.orEmpty())) {
+                repairYtDlpRuntime(context)
+            }
             ErrorLogStore.append(context, "UPDATE_YTDLP", e.stackTraceToString())
             Result.failure(e)
         }
@@ -102,51 +137,100 @@ object YouTubeRepository {
                 )
             }
 
-            try {
-                val request = YoutubeDLRequest(canonicalUrl).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-warnings")
-                    addOption("--skip-download")
-                    addOption("--dump-single-json")
-                }
-                val response = YoutubeDL.getInstance().execute(request)
-                val rawOut = response.out.orEmpty().trim()
-                val jsonStart = rawOut.indexOf('{')
-                if (jsonStart < 0) {
-                    throw IOException(
-                        response.err?.takeIf { it.isNotBlank() }
-                            ?: "yt-dlp returned empty metadata JSON."
+            // Attempt once; if EOFError/zipimport corruption is detected, auto-repair and retry once.
+            var lastError: Exception? = null
+            for (attempt in 0..1) {
+                try {
+                    val request = YoutubeDLRequest(canonicalUrl).apply {
+                        addOption("--no-playlist")
+                        addOption("--no-warnings")
+                        addOption("--no-check-formats")
+                        addOption("--no-call-home")
+                        addOption("--skip-download")
+                        addOption("--dump-single-json")
+                        addOption("--extractor-args", "youtube:skip=dash,hls,translated_subs")
+                        addOption("--socket-timeout", "15")
+                    }
+                    val response = YoutubeDL.getInstance().execute(request)
+                    val rawOut = response.out.orEmpty().trim()
+                    val jsonStart = rawOut.indexOf('{')
+                    if (jsonStart < 0) {
+                        throw IOException(
+                            response.err?.takeIf { it.isNotBlank() }
+                                ?: "yt-dlp returned empty metadata JSON."
+                        )
+                    }
+
+                    val json = JSONObject(rawOut.substring(jsonStart))
+                    val durationSec = json.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
+                    val title = json.optString("title").takeIf { it.isNotBlank() }
+                        ?: "YouTube Video ($videoId)"
+                    val uploader = json.optString("uploader")
+                        .ifBlank { json.optString("channel") }
+                        .ifBlank { "YouTube" }
+                    val thumbnail = json.optString("thumbnail").takeIf { it.isNotBlank() }
+                        ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+
+                    return@withContext Result.success(
+                        VideoMetadata(
+                            videoId = videoId,
+                            canonicalUrl = canonicalUrl,
+                            title = title,
+                            channelName = uploader,
+                            thumbnailUrl = thumbnail,
+                            durationSeconds = durationSec,
+                            heatmap = parseHeatmap(json)
+                        )
                     )
+                } catch (e: Exception) {
+                    lastError = e
+                    val rawMsg = e.stackTraceToString()
+                    if (attempt == 0 && ErrorClassifier.isCorruptedRuntime(rawMsg)) {
+                        ErrorLogStore.append(context, "AUTO_REPAIR", "Detected EOFError/zipimport corruption. Repairing yt-dlp and retrying...")
+                        val repair = repairYtDlpRuntime(context)
+                        if (repair.isSuccess) continue
+                    }
+                    ErrorLogStore.append(context, "FETCH_INFO", rawMsg)
+                    break
                 }
-
-                val json = JSONObject(rawOut.substring(jsonStart))
-                val durationSec = json.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
-                val title = json.optString("title").takeIf { it.isNotBlank() }
-                    ?: "YouTube Video ($videoId)"
-                val uploader = json.optString("uploader")
-                    .ifBlank { json.optString("channel") }
-                    .ifBlank { "YouTube" }
-                val thumbnail = json.optString("thumbnail").takeIf { it.isNotBlank() }
-                    ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-
-                val heatmapList = parseHeatmap(json)
-
-                Result.success(
-                    VideoMetadata(
-                        videoId = videoId,
-                        canonicalUrl = canonicalUrl,
-                        title = title,
-                        channelName = uploader,
-                        thumbnailUrl = thumbnail,
-                        durationSeconds = durationSec,
-                        heatmap = heatmapList
-                    )
-                )
-            } catch (e: Exception) {
-                ErrorLogStore.append(context, "FETCH_INFO", e.stackTraceToString())
-                Result.failure(e)
             }
+            Result.failure(lastError ?: IOException("Failed to fetch video metadata."))
         }
+
+
+    /**
+     * Fetches lightweight title, channel name, and thumbnail in ~200ms via YouTube oEmbed
+     * so the UI feels responsive while yt-dlp extracts duration and replay heatmap data.
+     */
+    suspend fun fetchQuickPreview(rawUrl: String): VideoMetadata? = withContext(Dispatchers.IO) {
+        val videoId = YouTubeUrlValidator.extractVideoId(rawUrl) ?: return@withContext null
+        val canonicalUrl = YouTubeUrlValidator.toCanonicalUrl(rawUrl) ?: return@withContext null
+        try {
+            val encoded = java.net.URLEncoder.encode(canonicalUrl, "UTF-8")
+            val conn = (java.net.URL("https://www.youtube.com/oembed?url=$encoded&format=json")
+                .openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                requestMethod = "GET"
+            }
+            if (conn.responseCode != 200) return@withContext null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            VideoMetadata(
+                videoId = videoId,
+                canonicalUrl = canonicalUrl,
+                title = json.optString("title").ifBlank { "YouTube Video ($videoId)" },
+                channelName = json.optString("author_name").ifBlank { "YouTube" },
+                thumbnailUrl = json.optString("thumbnail_url").ifBlank {
+                    "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                },
+                durationSeconds = 0L,
+                heatmap = emptyList()
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun parseHeatmap(json: JSONObject): List<ReplayRanker.HeatmapPoint> {
         val arr = json.optJSONArray("heatmap") ?: return emptyList()
@@ -207,75 +291,87 @@ object YouTubeRepository {
         val sectionArg = TimeUtils.toDownloadSectionArg(item.startSeconds, item.endSeconds)
         val isCrop = item.aspectRatio.isVerticalCrop
 
-        try {
-            onProgress(0, null, "Downloading segment...")
+        var lastError: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                onProgress(0, null, "Downloading segment...")
 
-            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
-                addOption("--no-playlist")
-                addOption("--no-mtime")
-                addOption("--no-part")
-                addOption(
-                    "-f",
-                    "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b"
-                )
-                addOption("--merge-output-format", "mp4")
-                addOption("--download-sections", sectionArg)
-                addOption("--force-keyframes-at-cuts")
-                addOption("-o", rawTemplate)
-            }
-
-            YoutubeDL.getInstance().execute(
-                request = request,
-                processId = ACTIVE_PROCESS_ID
-            ) { progress, etaInSeconds, line ->
-                val rawPct = progress.toInt().coerceIn(0, 100)
-                // Reserve 75..98% for 9:16 crop when enabled
-                val scaledPct = if (isCrop) (rawPct * 72) / 100 else (rawPct * 96) / 100
-                val stage = when {
-                    line.contains("Merging", ignoreCase = true) ||
-                        line.contains("ffmpeg", ignoreCase = true) -> "Trimming & merging audio..."
-                    rawPct > 0 -> "Downloading segment ($rawPct%)..."
-                    else -> "Downloading segment..."
-                }
-                onProgress(scaledPct, etaInSeconds.takeIf { it > 0L }, stage)
-            }
-
-            val rawFile = clipTempDir.listFiles()
-                ?.filter { it.isFile && it.length() > 0L }
-                ?.maxByOrNull { it.lastModified() }
-                ?: return@withContext Result.failure(
-                    IllegalStateException("yt-dlp finished, but no video file was produced.")
-                )
-
-            val fileToPublish = if (isCrop) {
-                onProgress(76, null, "Cropping 9:16...")
-                val croppedFile = File(clipTempDir, "cropped_9x16.mp4")
-                val cropRes = runCenterCrop9x16(context, rawFile, croppedFile)
-                if (cropRes.isFailure) {
-                    return@withContext Result.failure(
-                        cropRes.exceptionOrNull() ?: IOException("9:16 FFmpeg crop failed.")
+                val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-mtime")
+                    addOption("--no-part")
+                    addOption("--no-check-certificates")
+                    addOption("--socket-timeout", "20")
+                    addOption("--retries", "3")
+                    addOption("--fragment-retries", "3")
+                    addOption(
+                        "-f",
+                        "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b"
                     )
+                    addOption("--merge-output-format", "mp4")
+                    addOption("--download-sections", sectionArg)
+                    addOption("--force-keyframes-at-cuts")
+                    addOption("-o", rawTemplate)
                 }
-                croppedFile
-            } else {
-                rawFile
-            }
 
-            onProgress(98, null, "Saving to Downloads/FunkyClip...")
-            val saved = MediaStorePublisher.publishToDownloads(context, fileToPublish, item.fileName)
-            clipTempDir.deleteRecursively()
-            Result.success(saved)
-        } catch (e: Exception) {
-            clipTempDir.deleteRecursively()
-            ErrorLogStore.append(context, "DOWNLOAD_CLIP_${item.number}", e.stackTraceToString())
-            Result.failure(e)
+                YoutubeDL.getInstance().execute(
+                    request = request,
+                    processId = ACTIVE_PROCESS_ID
+                ) { progress, etaInSeconds, line ->
+                    val rawPct = progress.toInt().coerceIn(0, 100)
+                    val scaledPct = if (isCrop) (rawPct * 72) / 100 else (rawPct * 96) / 100
+                    val stage = when {
+                        line.contains("Merging", ignoreCase = true) ||
+                            line.contains("ffmpeg", ignoreCase = true) -> "Trimming & merging audio..."
+                        rawPct > 0 -> "Downloading segment ($rawPct%)..."
+                        else -> "Downloading segment..."
+                    }
+                    onProgress(scaledPct, etaInSeconds.takeIf { it > 0L }, stage)
+                }
+
+                val rawFile = clipTempDir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0L }
+                    ?.maxByOrNull { it.lastModified() }
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("yt-dlp finished, but no video file was produced.")
+                    )
+
+                val fileToPublish = if (isCrop) {
+                    onProgress(76, null, "Cropping 9:16...")
+                    val croppedFile = File(clipTempDir, "cropped_9x16.mp4")
+                    val cropRes = runCenterCrop9x16(context, rawFile, croppedFile)
+                    if (cropRes.isFailure) {
+                        clipTempDir.deleteRecursively()
+                        return@withContext Result.failure(
+                            cropRes.exceptionOrNull() ?: IOException("9:16 FFmpeg crop failed.")
+                        )
+                    }
+                    croppedFile
+                } else {
+                    rawFile
+                }
+
+                onProgress(98, null, "Saving to Downloads/FunkyClip...")
+                val saved = MediaStorePublisher.publishToDownloads(context, fileToPublish, item.fileName)
+                clipTempDir.deleteRecursively()
+                return@withContext Result.success(saved)
+            } catch (e: Exception) {
+                lastError = e
+                val rawMsg = e.stackTraceToString()
+                if (attempt == 0 && ErrorClassifier.isCorruptedRuntime(rawMsg)) {
+                    onProgress(0, null, "Repairing yt-dlp engine...")
+                    val repair = repairYtDlpRuntime(context)
+                    if (repair.isSuccess) continue
+                }
+                clipTempDir.deleteRecursively()
+                ErrorLogStore.append(context, "DOWNLOAD_CLIP_${item.number}", rawMsg)
+                break
+            }
         }
+        clipTempDir.deleteRecursively()
+        Result.failure(lastError ?: IOException("Download failed."))
     }
 
-    /**
-     * Runs the bundled libffmpeg.so binary to center-crop a downloaded clip into 720x1280 9:16 MP4
-     * while preserving the original audio stream.
-     */
     private fun runCenterCrop9x16(
         context: Context,
         inputFile: File,

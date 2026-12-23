@@ -206,7 +206,7 @@ fun ClipSettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(3, 5, 7, 15).forEach { count ->
+                        listOf(3, 5, 6, 7, 15).forEach { count ->
                             val selected = state.requestedClipCount == count
                             PresetPill(
                                 text = count.toString(),

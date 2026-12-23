@@ -8,6 +8,17 @@ import org.junit.Test
 class ErrorClassifierTest {
 
     @Test
+    fun detectsCorruptedYtDlpEofError() {
+        val trace = """
+            File "<frozen zipimport>", line 534, in _get_data
+            EOFError: EOF read where not expected
+        """.trimIndent()
+        val res = ErrorClassifier.classify(trace)
+        assertEquals(ErrorClassifier.Kind.CORRUPTED_YTDLP, res.kind)
+        assertTrue(res.suggestUpdateYtdlp)
+    }
+
+    @Test
     fun detectsYouTubeBotBlock() {
         val res = ErrorClassifier.classify("ERROR: Sign in to confirm you're not a bot")
         assertEquals(ErrorClassifier.Kind.YOUTUBE_SIGN_IN_OR_BOT, res.kind)

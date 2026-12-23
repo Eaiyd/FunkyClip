@@ -171,6 +171,17 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            // Instant lightweight preview so title/thumbnail show fast while yt-dlp loads
+            launch {
+                val quick = YouTubeRepository.fetchQuickPreview(rawUrl)
+                if (quick != null) {
+                    _uiState.update { cur ->
+                        if (cur.isFetching && cur.videoMetadata == null && cur.urlInput.trim() == rawUrl) {
+                            cur.copy(videoMetadata = quick)
+                        } else cur
+                    }
+                }
+            }
             val result = YouTubeRepository.fetchVideoMetadata(getApplication(), rawUrl)
             result.fold(
                 onSuccess = { meta ->
@@ -437,6 +448,40 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                         it.copy(
                             isUpdatingYtDlp = false,
                             ytDlpUpdateMessage = "Update failed: ${classified.headline}"
+                        )
+                    }
+                }
+            )
+            refreshDiagnostics()
+        }
+    }
+
+
+    fun repairYtDlp() {
+        if (_uiState.value.isUpdatingYtDlp) return
+        _uiState.update {
+            it.copy(
+                isUpdatingYtDlp = true,
+                ytDlpUpdateMessage = "Repairing yt-dlp engine..."
+            )
+        }
+        viewModelScope.launch {
+            val result = YouTubeRepository.repairYtDlpRuntime(getApplication())
+            result.fold(
+                onSuccess = { message ->
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingYtDlp = false,
+                            ytDlpUpdateMessage = message,
+                            ytDlpVersion = YouTubeRepository.getInstalledVersion(getApplication())
+                        )
+                    }
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isUpdatingYtDlp = false,
+                            ytDlpUpdateMessage = "Repair failed: ${error.message ?: "Unknown error"}"
                         )
                     }
                 }

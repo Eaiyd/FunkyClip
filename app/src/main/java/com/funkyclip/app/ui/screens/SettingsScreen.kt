@@ -54,6 +54,7 @@ fun SettingsScreen(
     state: FunkyUiState,
     onBack: () -> Unit,
     onUpdateYtDlp: () -> Unit,
+    onRepairYtDlp: () -> Unit,
     onCleanTempFiles: () -> Long,
     onClearErrorLog: () -> Unit
 ) {
@@ -137,16 +138,26 @@ fun SettingsScreen(
                             color = FunkyColors.Cyan
                         )
                     }
-                    Button(
-                        onClick = onUpdateYtDlp,
-                        enabled = !state.isUpdatingYtDlp,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = FunkyColors.Ember,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text(if (state.isUpdatingYtDlp) "Updating..." else "Update yt-dlp")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onUpdateYtDlp,
+                            enabled = !state.isUpdatingYtDlp,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = FunkyColors.Ember,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(if (state.isUpdatingYtDlp) "Working..." else "Update yt-dlp")
+                        }
+                        OutlinedButton(
+                            onClick = onRepairYtDlp,
+                            enabled = !state.isUpdatingYtDlp,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, FunkyColors.Divider)
+                        ) {
+                            Text("Repair Engine", color = FunkyColors.TextPrimary)
+                        }
                     }
                 }
             }

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.Button
@@ -56,6 +57,7 @@ import coil3.compose.AsyncImage
 import com.funkyclip.app.core.StorageHelper
 import com.funkyclip.app.core.TimeUtils
 import com.funkyclip.app.ui.FunkyUiState
+import com.funkyclip.app.ui.components.FrogLogo
 import com.funkyclip.app.ui.components.StatusPill
 import com.funkyclip.app.ui.components.StickyPillCtaBar
 import com.funkyclip.app.ui.components.VideoPreviewShimmerCard
@@ -71,7 +73,8 @@ fun HomeScreen(
     onFetchVideo: () -> Unit,
     onContinue: () -> Unit,
     onOpenSettings: () -> Unit,
-    onUpdateYtDlp: () -> Unit
+    onUpdateYtDlp: () -> Unit,
+    onPreviewVideo: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
 
@@ -85,12 +88,7 @@ fun HomeScreen(
                 ),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(FunkyColors.Ember)
-                        )
+                        FrogLogo(modifier = Modifier.size(32.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
                             text = "FunkyClip",
@@ -111,7 +109,7 @@ fun HomeScreen(
             )
         },
         bottomBar = {
-            if (state.videoMetadata != null) {
+            if (state.videoMetadata != null && !state.isFetching && state.videoMetadata.durationSeconds > 0L) {
                 StickyPillCtaBar(
                     ctaText = "Configure Clips →",
                     enabled = true,
@@ -241,7 +239,7 @@ fun HomeScreen(
                 }
             }
 
-            if (state.isFetching) {
+            if (state.isFetching && state.videoMetadata == null) {
                 VideoPreviewShimmerCard()
             }
 
@@ -309,7 +307,7 @@ fun HomeScreen(
             }
 
             val meta = state.videoMetadata
-            if (meta != null && !state.isFetching) {
+            if (meta != null) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = FunkyColors.Surface,
@@ -332,6 +330,31 @@ fun HomeScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.68f),
+                                onClick = { onPreviewVideo(meta.canonicalUrl) },
+                                modifier = Modifier.align(Alignment.Center)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = "Preview video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Preview Video",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = Color.Black.copy(alpha = 0.78f),
@@ -382,7 +405,12 @@ fun HomeScreen(
                             )
                         }
 
-                        if (meta.hasReplayData) {
+                        if (state.isFetching) {
+                            StatusPill(
+                                text = "Loading duration & replay data...",
+                                accentColor = FunkyColors.Cyan
+                            )
+                        } else if (meta.hasReplayData) {
                             StatusPill(
                                 text = "Most replayed data available",
                                 accentColor = FunkyColors.Cyan

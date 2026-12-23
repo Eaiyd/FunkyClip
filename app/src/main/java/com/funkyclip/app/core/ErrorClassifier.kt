@@ -6,6 +6,7 @@ package com.funkyclip.app.core
 object ErrorClassifier {
 
     enum class Kind {
+        CORRUPTED_YTDLP,
         YOUTUBE_SIGN_IN_OR_BOT,
         OUTDATED_YTDLP,
         MISSING_LIBCPP_FFMPEG,
@@ -24,6 +25,16 @@ object ErrorClassifier {
         val rawDetail: String
     )
 
+    fun isCorruptedRuntime(rawMessage: String): Boolean {
+        val lower = rawMessage.lowercase()
+        return lower.contains("eoferror") ||
+            lower.contains("eof read where not expected") ||
+            lower.contains("zipimport") ||
+            lower.contains("badzipfile") ||
+            lower.contains("file is not a zip file") ||
+            lower.contains("truncated")
+    }
+
     fun classify(rawMessage: String): ClassifiedError {
         val lower = rawMessage.lowercase()
 
@@ -34,6 +45,15 @@ object ErrorClassifier {
                     headline = "Download cancelled",
                     guidance = "Temporary files were cleaned up. You can start again anytime.",
                     suggestUpdateYtdlp = false,
+                    rawDetail = rawMessage
+                )
+            }
+            isCorruptedRuntime(rawMessage) -> {
+                ClassifiedError(
+                    kind = Kind.CORRUPTED_YTDLP,
+                    headline = "yt-dlp engine file was corrupted",
+                    guidance = "The bundled yt-dlp archive was incomplete or interrupted. Open Settings → Repair Engine to re-extract a clean copy, then retry.",
+                    suggestUpdateYtdlp = true,
                     rawDetail = rawMessage
                 )
             }
@@ -112,7 +132,7 @@ object ErrorClassifier {
                 ClassifiedError(
                     kind = Kind.UNKNOWN,
                     headline = "Something went wrong",
-                    guidance = "You can try updating yt-dlp, retrying the clip, or copying the error log in Settings.",
+                    guidance = "You can try updating or repairing yt-dlp, retrying the clip, or copying the error log in Settings.",
                     suggestUpdateYtdlp = true,
                     rawDetail = rawMessage.ifBlank { "No error details were returned." }
                 )

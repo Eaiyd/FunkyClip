@@ -1,6 +1,7 @@
 package com.funkyclip.app
 
 import android.Manifest
+import android.net.Uri
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -64,7 +65,12 @@ class MainActivity : ComponentActivity() {
                             onFetchVideo = vm::fetchVideo,
                             onContinue = vm::openClipSettings,
                             onOpenSettings = vm::openSettings,
-                            onUpdateYtDlp = vm::updateYtDlp
+                            onUpdateYtDlp = vm::updateYtDlp,
+                            onPreviewVideo = { url ->
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            }
                         )
 
                         AppScreen.CLIP_SETTINGS -> ClipSettingsScreen(
@@ -84,7 +90,13 @@ class MainActivity : ComponentActivity() {
                             onAddClip = vm::addClip,
                             onDeleteClip = vm::deleteClip,
                             onUpdateClipRange = vm::updateClipRange,
-                            onStartDownloads = vm::startDownloads
+                            onStartDownloads = vm::startDownloads,
+                            onPreviewMoment = { baseUrl, startSec ->
+                                val previewUrl = "$baseUrl&t=${startSec}s"
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(previewUrl)))
+                                }
+                            }
                         )
 
                         AppScreen.DOWNLOAD_PROGRESS -> DownloadProgressScreen(
@@ -109,6 +121,7 @@ class MainActivity : ComponentActivity() {
                             state = uiState,
                             onBack = vm::navigateBack,
                             onUpdateYtDlp = vm::updateYtDlp,
+                            onRepairYtDlp = vm::repairYtDlp,
                             onCleanTempFiles = vm::cleanTempFiles,
                             onClearErrorLog = vm::clearErrorLog
                         )

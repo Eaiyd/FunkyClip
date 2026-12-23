@@ -33,7 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -187,5 +190,58 @@ fun VideoPreviewShimmerCard(modifier: Modifier = Modifier) {
                     .background(brush)
             )
         }
+    }
+}
+
+
+@Composable
+fun FrogLogo(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(30.dp)) {
+        val w = size.width
+        val h = size.height
+        val frogGreen = Color(0xFF2ECC71)
+        val bellyGreen = Color(0xFF58D68D)
+        val eyeWhite = Color(0xFFF4F5F7)
+        val dark = Color(0xFF0D0E12)
+        val ember = Color(0xFFFF6D3F)
+
+        // Eye bumps
+        drawCircle(color = frogGreen, radius = w * 0.19f, center = Offset(w * 0.27f, h * 0.30f))
+        drawCircle(color = frogGreen, radius = w * 0.19f, center = Offset(w * 0.73f, h * 0.30f))
+
+        // Head oval
+        drawOval(
+            color = frogGreen,
+            topLeft = Offset(w * 0.06f, h * 0.28f),
+            size = Size(w * 0.88f, h * 0.62f)
+        )
+
+        // Lighter chin
+        drawOval(
+            color = bellyGreen,
+            topLeft = Offset(w * 0.18f, h * 0.56f),
+            size = Size(w * 0.64f, h * 0.30f)
+        )
+
+        // Eyes
+        drawCircle(color = eyeWhite, radius = w * 0.11f, center = Offset(w * 0.27f, h * 0.30f))
+        drawCircle(color = eyeWhite, radius = w * 0.11f, center = Offset(w * 0.73f, h * 0.30f))
+        drawCircle(color = dark, radius = w * 0.058f, center = Offset(w * 0.27f, h * 0.31f))
+        drawCircle(color = dark, radius = w * 0.058f, center = Offset(w * 0.73f, h * 0.31f))
+        drawCircle(color = Color.White, radius = w * 0.022f, center = Offset(w * 0.25f, h * 0.28f))
+        drawCircle(color = Color.White, radius = w * 0.022f, center = Offset(w * 0.71f, h * 0.28f))
+
+        // Cheeks
+        drawCircle(color = ember.copy(alpha = 0.65f), radius = w * 0.065f, center = Offset(w * 0.20f, h * 0.62f))
+        drawCircle(color = ember.copy(alpha = 0.65f), radius = w * 0.065f, center = Offset(w * 0.80f, h * 0.62f))
+
+        // Play-clip triangle mouth badge
+        val play = Path().apply {
+            moveTo(w * 0.42f, h * 0.60f)
+            lineTo(w * 0.63f, h * 0.71f)
+            lineTo(w * 0.42f, h * 0.82f)
+            close()
+        }
+        drawPath(path = play, color = ember)
     }
 }
