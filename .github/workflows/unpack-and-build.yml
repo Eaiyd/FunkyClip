@@ -21,14 +21,11 @@ jobs:
         with:
           ref: ${{ github.head_ref || github.ref_name }}
 
-      - name: Unpack FunkyClip-step1.zip if present
+      - name: Unpack FunkyClip Step 1 files if bootstrap script is present
         run: |
-          if [ -f "FunkyClip-step1.zip" ]; then
-            mkdir -p /tmp/funky_unpack
-            unzip -o "FunkyClip-step1.zip" -d /tmp/funky_unpack
-            cp -a /tmp/funky_unpack/FunkyClip/. .
-            rm -f "FunkyClip-step1.zip"
-            rm -rf /tmp/funky_unpack
+          if [ -f "bootstrap_funkyclip.py" ]; then
+            python3 bootstrap_funkyclip.py
+            rm -f "bootstrap_funkyclip.py"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
