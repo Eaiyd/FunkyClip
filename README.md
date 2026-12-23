@@ -1,28 +1,15 @@
-# FunkyClip (Step 1)
+# FunkyClip v1.0.0
 
-On-device YouTube clipper built with **Kotlin**, **Jetpack Compose**, and **youtubedl-android (yt-dlp + FFmpeg)**. No server, no paid APIs.
+Complete on-device YouTube clipper built with **Kotlin**, **Jetpack Compose (Material 3 Dark-First)**, and **youtubedl-android (`yt-dlp` + FFmpeg)**. Zero servers, zero paid APIs.
 
-## Current Build Scope: Step 1
-- Paste a YouTube link (validates `youtube.com` / `youtu.be` URLs)
-- Fetch and show thumbnail, title, channel, duration, and free storage
-- Pick **manual start and end times** (`-5s` / `+5s` steppers or tap to type `MM:SS`, 15–90s)
-- Download only that section to **Downloads/FunkyClip** with audio via a Foreground Service + Cancel button
-- **Play Clip** button to verify video + sound right after download
-- **App Settings**: update `yt-dlp`, clean temp files, view/copy error log, view Android version & CPU architecture (ABI)
+## Features (All 5 Screens)
+1. **Home**: Paste a link or **Share directly from the YouTube app** (auto-fills & fetches). Shows 16:9 thumbnail, duration badge, title, channel, free storage, and replay data availability pill.
+2. **Clip Settings**: Unlimited clip count input (with `3, 5, 7, 15` quick chips), 15–90s slider (with `15s, 30s, 45s, 60s, 90s` chips), side-by-side visual **Original 16:9** vs. **Center-crop 9:16** toggle cards, and inline capacity warnings.
+3. **Clip List**: Cyan **Most Replayed** area chart heatmap with Ember clip highlight blocks, `+ Add Clip`, delete, `-5s / +5s` steppers (haptic ticks), tap-to-edit `MM:SS` dialog, and live overlap / bounds validation.
+4. **Download Progress**: Sequential foreground-service queue with notification + Cancel button, per-clip progress bars, **Play Clip** button for finished MP4s, individual **Retry Clip**, expandable raw error details, and inline **Update yt-dlp** banner when YouTube blocks a request.
+5. **App Settings**: `yt-dlp` version + last updated timestamp + updater, storage & temp file cleanup, scrollable/copyable error log, and Android version + CPU ABI readout.
 
-## How to Build & Download the APK on Your Phone
-1. Create a new **Public** repository on GitHub named `FunkyClip`.
-2. Upload all files from this folder (including the hidden `.github/workflows/build-apk.yml` file).
-3. Open the **Actions** tab on GitHub.
-4. Tap **Build FunkyClip APK** → **Run workflow** (or push to `main`).
-5. Wait until you see the green checkmark (~4–8 minutes on the first build).
-6. Tap the completed workflow run → scroll to **Artifacts** → tap **funkyclip-step1-debug-apk** to download the `.zip`.
-7. Extract the `.zip` on your phone (using Files or ZArchiver) and tap the `.apk` file to install it (allow "Install unknown apps" when Android asks).
-
-## Known Upstream Note
-`io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1` has an open upstream issue ([#369](https://github.com/yausername/youtubedl-android/issues/369)) where `libc++_shared.so` may be missing inside the FFmpeg AAR on some devices. If you see a `libc++_shared.so` error in FunkyClip's Error Log, copy and share it so we can fix it right away.
-
-## Roadmap (After Step 1 Test)
-- Step 2: Most-replayed suggestions & timeline heatmap
-- Step 3: Multiple clips (no fixed limit; test 3, 7, 15)
-- Step 4: 9:16 centre-crop option, per-clip retry, Share-to-App from YouTube
+## Build & Download APK
+1. Open the **Actions** tab → **Build FunkyClip APK** → latest green run.
+2. Download the **`funkyclip-debug-apk`** artifact `.zip`.
+3. Extract it on your phone and tap the `.apk` to install.

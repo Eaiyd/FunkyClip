@@ -14,7 +14,12 @@ import com.funkyclip.app.FunkyClipApp
 import com.funkyclip.app.MainActivity
 import com.funkyclip.app.core.ClipValidator
 import com.funkyclip.app.core.ErrorClassifier
-import com.funkyclip.app.data.DownloadState
+import com.funkyclip.app.core.StorageHelper
+import com.funkyclip.app.data.AspectRatioOption
+import com.funkyclip.app.data.ClipDraft
+import com.funkyclip.app.data.ClipQueueItem
+import com.funkyclip.app.data.ClipTaskStatus
+import com.funkyclip.app.data.QueueProgressState
 import com.funkyclip.app.data.VideoMetadata
 import com.funkyclip.app.data.YouTubeRepository
 import kotlinx.coroutines.CoroutineScope
@@ -25,15 +30,17 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service that runs a Step 1 clip download reliably even if the user leaves the app.
+ * Foreground service that executes a sequential multi-clip queue with
+ * live progress notification, Cancel button, and individual per-clip retry.
  */
 class DownloadForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var downloadJob: Job? = null
+    private var queueJob: Job? = null
 
     @Volatile
     private var cancelRequested = false
@@ -42,95 +49,135 @@ class DownloadForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_CANCEL -> {
+            ACTION_CANCEL_ALL -> {
                 cancelRequested = true
                 YouTubeRepository.cancelActiveDownload()
-                downloadJob?.cancel()
-                _downloadState.value = DownloadState.Cancelled
+                queueJob?.cancel()
+                StorageHelper.cleanTempDir(applicationContext)
+                _queueState.update { state ->
+                    state.copy(
+                        isRunning = false,
+                        isCancelled = true,
+                        items = state.items.map { item ->
+                            if (item.status is ClipTaskStatus.Queued || item.status is ClipTaskStatus.Running) {
+                                item.copy(status = ClipTaskStatus.Cancelled)
+                            } else item
+                        }
+                    )
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
 
-            ACTION_START -> {
-                val videoId = intent.getStringExtra(EXTRA_VIDEO_ID) ?: return START_NOT_STICKY
-                val canonicalUrl = intent.getStringExtra(EXTRA_CANONICAL_URL) ?: return START_NOT_STICKY
-                val title = intent.getStringExtra(EXTRA_TITLE) ?: "YouTube Video"
-                val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: "YouTube"
-                val thumb = intent.getStringExtra(EXTRA_THUMBNAIL)
-                val duration = intent.getLongExtra(EXTRA_DURATION, 0L)
-                val startSec = intent.getLongExtra(EXTRA_START_SEC, 0L)
-                val endSec = intent.getLongExtra(EXTRA_END_SEC, 30L)
-
-                val metadata = VideoMetadata(
-                    videoId = videoId,
-                    canonicalUrl = canonicalUrl,
-                    title = title,
-                    channelName = channel,
-                    thumbnailUrl = thumb,
-                    durationSeconds = duration
-                )
-                val fileName = ClipValidator.buildOutputFileName(title, videoId, startSec, endSec)
-
+            ACTION_START_QUEUE -> {
+                val state = _queueState.value
+                val meta = state.metadata ?: return START_NOT_STICKY
+                if (state.items.isEmpty()) return START_NOT_STICKY
                 cancelRequested = false
-                val notification = buildNotification("Preparing clip...", 0, indeterminate = true)
-                startForegroundCompat(notification)
+                startForegroundCompat(buildNotification("Starting queue...", 0, indeterminate = true))
+                queueJob?.cancel()
+                queueJob = serviceScope.launch {
+                    runPendingItems(meta, onlyClipId = null)
+                }
+            }
 
-                _downloadState.value = DownloadState.Running(
-                    progressPercent = 0,
-                    statusText = "Preparing download...",
-                    etaSeconds = null,
-                    fileName = fileName
-                )
-
-                downloadJob?.cancel()
-                downloadJob = serviceScope.launch {
-                    val result = YouTubeRepository.downloadSection(
-                        context = applicationContext,
-                        metadata = metadata,
-                        startSeconds = startSec,
-                        endSeconds = endSec
-                    ) { percent, eta, status ->
-                        if (!cancelRequested) {
-                            _downloadState.value = DownloadState.Running(
-                                progressPercent = percent,
-                                statusText = status,
-                                etaSeconds = eta,
-                                fileName = fileName
-                            )
-                            updateNotification(
-                                text = "FunkyClip: $status",
-                                percent = percent,
-                                indeterminate = percent == 0
-                            )
+            ACTION_RETRY_CLIP -> {
+                val clipId = intent.getStringExtra(EXTRA_CLIP_ID) ?: return START_NOT_STICKY
+                val state = _queueState.value
+                val meta = state.metadata ?: return START_NOT_STICKY
+                cancelRequested = false
+                _queueState.update { current ->
+                    current.copy(
+                        isCancelled = false,
+                        items = current.items.map {
+                            if (it.clipId == clipId) it.copy(status = ClipTaskStatus.Queued) else it
                         }
-                    }
-
-                    if (cancelRequested) {
-                        _downloadState.value = DownloadState.Cancelled
-                    } else if (result.isSuccess) {
-                        val saved = result.getOrThrow()
-                        _downloadState.value = DownloadState.Completed(saved)
-                        notifyFinished("Saved to ${saved.displayPath}")
-                    } else {
-                        val raw = result.exceptionOrNull()?.message ?: "Download failed."
-                        val classified = ErrorClassifier.classify(raw)
-                        _downloadState.value = if (classified.kind == ErrorClassifier.Kind.CANCELLED) {
-                            DownloadState.Cancelled
-                        } else {
-                            DownloadState.Failed(classified)
-                        }
-                        if (classified.kind != ErrorClassifier.Kind.CANCELLED) {
-                            notifyFinished(classified.headline)
-                        }
-                    }
-
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    )
+                }
+                startForegroundCompat(buildNotification("Retrying clip...", 0, indeterminate = true))
+                queueJob?.cancel()
+                queueJob = serviceScope.launch {
+                    runPendingItems(meta, onlyClipId = clipId)
                 }
             }
         }
         return START_NOT_STICKY
+    }
+
+    private suspend fun runPendingItems(metadata: VideoMetadata, onlyClipId: String?) {
+        _queueState.update { it.copy(isRunning = true, isCancelled = false) }
+        val total = _queueState.value.items.size
+
+        for (index in 0 until total) {
+            if (cancelRequested) break
+            val item = _queueState.value.items.getOrNull(index) ?: continue
+            if (onlyClipId != null && item.clipId != onlyClipId) continue
+            if (item.status is ClipTaskStatus.Completed) continue
+
+            val clipPosition = index + 1
+            updateItemStatus(item.clipId, ClipTaskStatus.Running(0, "Starting...", null))
+            updateNotification(
+                text = "Forging clip $clipPosition of $total (0%)",
+                percent = _queueState.value.overallPercent,
+                indeterminate = false
+            )
+
+            val result = YouTubeRepository.downloadClipItem(
+                context = applicationContext,
+                metadata = metadata,
+                item = item
+            ) { percent, eta, stage ->
+                if (!cancelRequested) {
+                    updateItemStatus(item.clipId, ClipTaskStatus.Running(percent, stage, eta))
+                    updateNotification(
+                        text = "Forging clip $clipPosition of $total ($percent%)",
+                        percent = _queueState.value.overallPercent,
+                        indeterminate = false
+                    )
+                }
+            }
+
+            if (cancelRequested) {
+                updateItemStatus(item.clipId, ClipTaskStatus.Cancelled)
+                break
+            } else if (result.isSuccess) {
+                updateItemStatus(item.clipId, ClipTaskStatus.Completed(result.getOrThrow()))
+            } else {
+                val raw = result.exceptionOrNull()?.message ?: "Download failed."
+                val classified = ErrorClassifier.classify(raw)
+                updateItemStatus(
+                    item.clipId,
+                    if (classified.kind == ErrorClassifier.Kind.CANCELLED) {
+                        ClipTaskStatus.Cancelled
+                    } else {
+                        ClipTaskStatus.Failed(classified)
+                    }
+                )
+            }
+        }
+
+        _queueState.update { it.copy(isRunning = false) }
+        val finalState = _queueState.value
+        val summary = when {
+            cancelRequested -> "Downloads cancelled"
+            finalState.failedCount > 0 ->
+                "Finished: ${finalState.completedCount}/${finalState.totalCount} saved, ${finalState.failedCount} failed"
+            else -> "All ${finalState.completedCount} clip${if (finalState.completedCount == 1) "" else "s"} saved to Downloads/FunkyClip"
+        }
+        notifyFinished(summary)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun updateItemStatus(clipId: String, status: ClipTaskStatus) {
+        _queueState.update { state ->
+            state.copy(
+                items = state.items.map { item ->
+                    if (item.clipId == clipId) item.copy(status = status) else item
+                }
+            )
+        }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -159,7 +206,7 @@ class DownloadForegroundService : Service() {
             this,
             1,
             Intent(this, DownloadForegroundService::class.java).apply {
-                action = ACTION_CANCEL
+                action = ACTION_CANCEL_ALL
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -214,43 +261,55 @@ class DownloadForegroundService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val FINISHED_NOTIFICATION_ID = 1002
 
-        const val ACTION_START = "com.funkyclip.app.action.START_DOWNLOAD"
-        const val ACTION_CANCEL = "com.funkyclip.app.action.CANCEL_DOWNLOAD"
+        const val ACTION_START_QUEUE = "com.funkyclip.app.action.START_QUEUE"
+        const val ACTION_RETRY_CLIP = "com.funkyclip.app.action.RETRY_CLIP"
+        const val ACTION_CANCEL_ALL = "com.funkyclip.app.action.CANCEL_ALL"
 
-        private const val EXTRA_VIDEO_ID = "video_id"
-        private const val EXTRA_CANONICAL_URL = "canonical_url"
-        private const val EXTRA_TITLE = "title"
-        private const val EXTRA_CHANNEL = "channel"
-        private const val EXTRA_THUMBNAIL = "thumbnail"
-        private const val EXTRA_DURATION = "duration"
-        private const val EXTRA_START_SEC = "start_sec"
-        private const val EXTRA_END_SEC = "end_sec"
+        private const val EXTRA_CLIP_ID = "extra_clip_id"
 
-        private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
-        val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
+        private val _queueState = MutableStateFlow(QueueProgressState())
+        val queueState: StateFlow<QueueProgressState> = _queueState.asStateFlow()
 
         fun resetState() {
-            if (_downloadState.value !is DownloadState.Running) {
-                _downloadState.value = DownloadState.Idle
+            if (!_queueState.value.isRunning) {
+                _queueState.value = QueueProgressState()
             }
         }
 
-        fun start(
+        fun startQueue(
             context: Context,
             metadata: VideoMetadata,
-            startSeconds: Long,
-            endSeconds: Long
+            clips: List<ClipDraft>,
+            aspectRatio: AspectRatioOption
         ) {
+            val queueItems = clips.map { clip ->
+                ClipQueueItem(
+                    clipId = clip.id,
+                    number = clip.number,
+                    startSeconds = clip.startSeconds,
+                    endSeconds = clip.endSeconds,
+                    aspectRatio = aspectRatio,
+                    fileName = ClipValidator.buildOutputFileName(
+                        title = metadata.title,
+                        videoId = metadata.videoId,
+                        clipNumber = clip.number,
+                        startSeconds = clip.startSeconds,
+                        endSeconds = clip.endSeconds,
+                        isVerticalCrop = aspectRatio.isVerticalCrop
+                    ),
+                    status = ClipTaskStatus.Queued
+                )
+            }
+            _queueState.value = QueueProgressState(
+                isRunning = true,
+                isCancelled = false,
+                items = queueItems,
+                metadata = metadata,
+                aspectRatio = aspectRatio
+            )
+
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
-                action = ACTION_START
-                putExtra(EXTRA_VIDEO_ID, metadata.videoId)
-                putExtra(EXTRA_CANONICAL_URL, metadata.canonicalUrl)
-                putExtra(EXTRA_TITLE, metadata.title)
-                putExtra(EXTRA_CHANNEL, metadata.channelName)
-                putExtra(EXTRA_THUMBNAIL, metadata.thumbnailUrl)
-                putExtra(EXTRA_DURATION, metadata.durationSeconds)
-                putExtra(EXTRA_START_SEC, startSeconds)
-                putExtra(EXTRA_END_SEC, endSeconds)
+                action = ACTION_START_QUEUE
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -259,9 +318,21 @@ class DownloadForegroundService : Service() {
             }
         }
 
-        fun cancel(context: Context) {
+        fun retryClip(context: Context, clipId: String) {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
-                action = ACTION_CANCEL
+                action = ACTION_RETRY_CLIP
+                putExtra(EXTRA_CLIP_ID, clipId)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun cancelAll(context: Context) {
+            val intent = Intent(context, DownloadForegroundService::class.java).apply {
+                action = ACTION_CANCEL_ALL
             }
             context.startService(intent)
         }

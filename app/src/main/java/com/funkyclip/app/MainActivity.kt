@@ -10,16 +10,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.funkyclip.app.data.AppScreen
 import com.funkyclip.app.ui.FunkyClipViewModel
-import com.funkyclip.app.ui.screens.ClipTimesScreen
+import com.funkyclip.app.ui.screens.ClipListScreen
+import com.funkyclip.app.ui.screens.ClipSettingsScreen
 import com.funkyclip.app.ui.screens.DownloadProgressScreen
 import com.funkyclip.app.ui.screens.HomeScreen
 import com.funkyclip.app.ui.screens.SettingsScreen
@@ -28,22 +29,24 @@ import com.funkyclip.app.ui.theme.FunkyColors
 
 class MainActivity : ComponentActivity() {
 
+    private val vm: FunkyClipViewModel by viewModels()
+
     private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* Optional */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private val storagePermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* Handled gracefully */ }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestRuntimePermissionsIfNeeded()
+        handleShareIntent(intent)
 
         setContent {
             FunkyClipTheme {
-                val vm: FunkyClipViewModel = viewModel()
                 val uiState by vm.uiState.collectAsState()
-                val downloadState by vm.downloadState.collectAsState()
+                val queueState by vm.queueState.collectAsState()
 
                 BackHandler(enabled = uiState.currentScreen != AppScreen.HOME) {
                     vm.navigateBack()
@@ -59,28 +62,40 @@ class MainActivity : ComponentActivity() {
                             onUrlChanged = vm::onUrlChanged,
                             onClearUrl = vm::clearUrl,
                             onFetchVideo = vm::fetchVideo,
-                            onContinue = vm::openClipTimes,
+                            onContinue = vm::openClipSettings,
                             onOpenSettings = vm::openSettings,
                             onUpdateYtDlp = vm::updateYtDlp
                         )
 
-                        AppScreen.CLIP_TIMES -> ClipTimesScreen(
+                        AppScreen.CLIP_SETTINGS -> ClipSettingsScreen(
                             state = uiState,
                             onBack = vm::navigateBack,
                             onOpenSettings = vm::openSettings,
-                            onTimesChanged = vm::updateClipTimes,
-                            onStartDownload = vm::startDownload
+                            onClipCountChanged = vm::onClipCountChanged,
+                            onTargetLengthChanged = vm::onTargetLengthChanged,
+                            onAspectRatioChanged = vm::onAspectRatioChanged,
+                            onGenerateClipList = vm::generateClipList
+                        )
+
+                        AppScreen.CLIP_LIST -> ClipListScreen(
+                            state = uiState,
+                            onBack = vm::navigateBack,
+                            onOpenSettings = vm::openSettings,
+                            onAddClip = vm::addClip,
+                            onDeleteClip = vm::deleteClip,
+                            onUpdateClipRange = vm::updateClipRange,
+                            onStartDownloads = vm::startDownloads
                         )
 
                         AppScreen.DOWNLOAD_PROGRESS -> DownloadProgressScreen(
                             state = uiState,
-                            downloadState = downloadState,
+                            queueState = queueState,
                             onBack = vm::navigateBack,
                             onOpenSettings = vm::openSettings,
-                            onCancel = vm::cancelDownload,
-                            onRetry = vm::retryDownload,
+                            onCancelAll = vm::cancelAllDownloads,
+                            onRetryClip = vm::retryClip,
                             onUpdateYtDlp = vm::updateYtDlp,
-                            onDone = vm::backToHomeFromProgress,
+                            onDone = vm::backToHomeAfterComplete,
                             onPlayClip = { uri ->
                                 val playIntent = Intent(Intent.ACTION_VIEW).apply {
                                     setDataAndType(uri, "video/mp4")
@@ -99,6 +114,21 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            if (shared.isNotBlank()) {
+                vm.onSharedTextReceived(shared)
             }
         }
     }

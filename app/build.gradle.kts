@@ -12,13 +12,12 @@ android {
         applicationId = "com.funkyclip.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-step1"
+        versionCode = 2
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            // Includes both 64-bit and 32-bit ARM phones while keeping APK smaller than x86 builds
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }

@@ -113,7 +113,7 @@ fun HomeScreen(
         bottomBar = {
             if (state.videoMetadata != null) {
                 StickyPillCtaBar(
-                    ctaText = "Set Clip Times →",
+                    ctaText = "Configure Clips →",
                     enabled = true,
                     onClick = onContinue
                 )
@@ -135,19 +135,18 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Paste a YouTube link to forge clips.",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = FunkyColors.TextPrimary,
-                    lineHeight = 28.sp
-                )
-                Text(
-                    text = "Step 1 test build: one link, manual start & end times, saved to Downloads/FunkyClip with sound.",
-                    fontSize = 13.sp,
-                    color = FunkyColors.TextSecondary,
-                    lineHeight = 18.sp
+            Text(
+                text = "Paste a YouTube link to forge clips.",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = FunkyColors.TextPrimary,
+                lineHeight = 28.sp
+            )
+
+            if (state.sharedBannerText != null) {
+                StatusPill(
+                    text = state.sharedBannerText,
+                    accentColor = FunkyColors.Cyan
                 )
             }
 
@@ -242,12 +241,10 @@ fun HomeScreen(
                 }
             }
 
-            // Shimmer while fetching
             if (state.isFetching) {
                 VideoPreviewShimmerCard()
             }
 
-            // Fetch Error Banner
             val fetchErr = state.fetchError
             if (fetchErr != null && !state.isFetching) {
                 Surface(
@@ -311,7 +308,6 @@ fun HomeScreen(
                 }
             }
 
-            // Loaded Video Preview Card
             val meta = state.videoMetadata
             if (meta != null && !state.isFetching) {
                 Surface(
@@ -379,17 +375,24 @@ fun HomeScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Free: ${StorageHelper.formatBytes(state.freeStorageBytes)}",
+                                text = "Free space: ${StorageHelper.formatBytes(state.freeStorageBytes)}",
                                 fontSize = 12.sp,
                                 color = FunkyColors.TextSecondary,
                                 style = TabularStyle
                             )
                         }
 
-                        StatusPill(
-                            text = "Step 1: Manual times mode (1 clip)",
-                            accentColor = FunkyColors.Warning
-                        )
+                        if (meta.hasReplayData) {
+                            StatusPill(
+                                text = "Most replayed data available",
+                                accentColor = FunkyColors.Cyan
+                            )
+                        } else {
+                            StatusPill(
+                                text = "No replay data — manual times only",
+                                accentColor = FunkyColors.Warning
+                            )
+                        }
                     }
                 }
             }

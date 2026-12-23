@@ -3,8 +3,7 @@ package com.funkyclip.app.core
 import java.net.URI
 
 /**
- * Validates and extracts video IDs from YouTube URLs without relying on android.net.Uri
- * so it can be unit tested directly on the JVM.
+ * Validates YouTube URLs, extracts video IDs, and pulls links out of shared text.
  */
 object YouTubeUrlValidator {
 
@@ -18,6 +17,23 @@ object YouTubeUrlValidator {
     )
 
     private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+    private val URL_IN_TEXT_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+
+    /**
+     * Pulls the first valid YouTube URL from arbitrary share-sheet text
+     * (e.g., "Watch this video! https://youtu.be/dQw4w9WgXcQ?si=123").
+     */
+    fun extractFirstYouTubeUrl(sharedText: String): String? {
+        if (sharedText.isBlank()) return null
+        val matches = URL_IN_TEXT_REGEX.findAll(sharedText)
+        for (match in matches) {
+            val cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+            if (isValid(cleaned)) {
+                return cleaned
+            }
+        }
+        return if (isValid(sharedText.trim())) sharedText.trim() else null
+    }
 
     fun extractVideoId(rawInput: String): String? {
         val trimmed = rawInput.trim()
@@ -74,9 +90,6 @@ object YouTubeUrlValidator {
 
     fun isValid(rawInput: String): Boolean = extractVideoId(rawInput) != null
 
-    /**
-     * Returns a clean canonical watch URL for yt-dlp to avoid playlist/tracking confusion.
-     */
     fun toCanonicalUrl(rawInput: String): String? {
         val id = extractVideoId(rawInput) ?: return null
         return "https://www.youtube.com/watch?v=$id"

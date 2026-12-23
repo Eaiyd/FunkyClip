@@ -25,6 +25,13 @@ class YouTubeUrlValidatorTest {
     }
 
     @Test
+    fun extractsFirstYouTubeUrlFromShareSheetText() {
+        val shared = "Check out this video! https://youtu.be/dQw4w9WgXcQ?si=xyz123, it is awesome."
+        val extracted = YouTubeUrlValidator.extractFirstYouTubeUrl(shared)
+        assertEquals("https://youtu.be/dQw4w9WgXcQ?si=xyz123", extracted)
+    }
+
+    @Test
     fun rejectsInvalidOrNonYouTubeUrls() {
         assertFalse(YouTubeUrlValidator.isValid(""))
         assertFalse(YouTubeUrlValidator.isValid("https://vimeo.com/123456789"))

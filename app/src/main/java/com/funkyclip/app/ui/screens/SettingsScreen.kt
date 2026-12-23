@@ -1,7 +1,6 @@
 package com.funkyclip.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -99,7 +97,6 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // yt-dlp Engine Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
@@ -107,7 +104,7 @@ fun SettingsScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "yt-dlp Engine",
@@ -120,6 +117,11 @@ fun SettingsScreen(
                         fontSize = 13.sp,
                         color = FunkyColors.TextSecondary,
                         style = TabularStyle
+                    )
+                    Text(
+                        text = "Last updated: ${state.ytDlpLastUpdated}",
+                        fontSize = 12.sp,
+                        color = FunkyColors.TextSecondary
                     )
                     if (state.isUpdatingYtDlp) {
                         LinearProgressIndicator(
@@ -149,7 +151,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Storage Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
@@ -194,7 +195,6 @@ fun SettingsScreen(
                 }
             }
 
-            // Error Log Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
@@ -265,7 +265,6 @@ fun SettingsScreen(
                 }
             }
 
-            // About & Device Architecture Card
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
