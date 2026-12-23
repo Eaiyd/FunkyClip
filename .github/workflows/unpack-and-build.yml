@@ -1,0 +1,79 @@
+name: Build FunkyClip APK
+
+on:
+  push:
+    branches: [ main, master, step1 ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+
+      - name: Unpack FunkyClip-step1.zip if present
+        run: |
+          if [ -f "FunkyClip-step1.zip" ]; then
+            mkdir -p /tmp/funky_unpack
+            unzip -o "FunkyClip-step1.zip" -d /tmp/funky_unpack
+            cp -a /tmp/funky_unpack/FunkyClip/. .
+            rm -f "FunkyClip-step1.zip"
+            rm -rf /tmp/funky_unpack
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "Add FunkyClip Step 1 Android project files"
+              git push origin HEAD
+            fi
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: funkyclip-step1-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 30
