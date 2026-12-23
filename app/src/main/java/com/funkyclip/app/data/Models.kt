@@ -6,7 +6,19 @@ import com.funkyclip.app.core.ReplayRanker
 
 enum class AspectRatioOption(val label: String, val isVerticalCrop: Boolean) {
     ORIGINAL_16_9("Original 16:9", false),
-    CROP_9_16("Center-crop 9:16", true)
+    CROP_9_16("Vertical 9:16", true)
+}
+
+enum class ResolutionOption(val label: String, val maxHeight: Int, val verticalWidth: Int, val verticalHeight: Int) {
+    P480("480p", 480, 480, 854),
+    P720("720p", 720, 720, 1280),
+    P1080("1080p", 1080, 1080, 1920)
+}
+
+enum class DownloadMode(val label: String, val subtitle: String) {
+    AUTO("Auto (Smart)", "Download-once for short videos with 3+ clips, stream cache for long videos"),
+    STREAM_CACHE("Stream Cache", "Caches link once, downloads only clip segments"),
+    DOWNLOAD_ONCE("Download Once", "Downloads source once, slices all clips locally")
 }
 
 data class VideoMetadata(
@@ -27,7 +39,8 @@ data class ClipDraft(
     val startSeconds: Long,
     val endSeconds: Long,
     val isPeakReplay: Boolean = false,
-    val avgReplayScore: Double = 0.0
+    val avgReplayScore: Double = 0.0,
+    val cropPosition: Float = 0.5f
 ) {
     val durationSeconds: Long get() = (endSeconds - startSeconds).coerceAtLeast(0L)
 }
@@ -41,10 +54,12 @@ data class SavedClipResult(
 
 sealed interface ClipTaskStatus {
     data object Queued : ClipTaskStatus
+    data object Paused : ClipTaskStatus
     data class Running(
         val percent: Int,
         val stageText: String,
-        val etaSeconds: Long? = null
+        val etaSeconds: Long? = null,
+        val speedText: String? = null
     ) : ClipTaskStatus
     data class Completed(val result: SavedClipResult) : ClipTaskStatus
     data class Failed(val error: ErrorClassifier.ClassifiedError) : ClipTaskStatus
@@ -58,19 +73,33 @@ data class ClipQueueItem(
     val endSeconds: Long,
     val aspectRatio: AspectRatioOption,
     val fileName: String,
+    val resolution: ResolutionOption = ResolutionOption.P720,
+    val cropPosition: Float = 0.5f,
+    val includeCaptions: Boolean = false,
     val status: ClipTaskStatus = ClipTaskStatus.Queued
 )
 
 data class QueueProgressState(
     val isRunning: Boolean = false,
+    val isPaused: Boolean = false,
     val isCancelled: Boolean = false,
     val items: List<ClipQueueItem> = emptyList(),
     val metadata: VideoMetadata? = null,
-    val aspectRatio: AspectRatioOption = AspectRatioOption.ORIGINAL_16_9
+    val aspectRatio: AspectRatioOption = AspectRatioOption.ORIGINAL_16_9,
+    val resolution: ResolutionOption = ResolutionOption.P720,
+    val downloadMode: DownloadMode = DownloadMode.AUTO,
+    val activeStrategyLabel: String = "Auto",
+    val includeCaptions: Boolean = false
 ) {
     val totalCount: Int get() = items.size
     val completedCount: Int get() = items.count { it.status is ClipTaskStatus.Completed }
     val failedCount: Int get() = items.count { it.status is ClipTaskStatus.Failed }
+    val hasPendingItems: Boolean
+        get() = items.any {
+            it.status is ClipTaskStatus.Queued ||
+                it.status is ClipTaskStatus.Paused ||
+                it.status is ClipTaskStatus.Failed
+        }
     val overallPercent: Int
         get() {
             if (items.isEmpty()) return 0

@@ -1,9 +1,9 @@
 package com.funkyclip.app
 
 import android.Manifest
-import android.net.Uri
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -80,6 +80,10 @@ class MainActivity : ComponentActivity() {
                             onClipCountChanged = vm::onClipCountChanged,
                             onTargetLengthChanged = vm::onTargetLengthChanged,
                             onAspectRatioChanged = vm::onAspectRatioChanged,
+                            onResolutionChanged = vm::onResolutionChanged,
+                            onDownloadModeChanged = vm::onDownloadModeChanged,
+                            onDefaultCropPositionChanged = vm::onDefaultCropPositionChanged,
+                            onIncludeCaptionsChanged = vm::onIncludeCaptionsChanged,
                             onGenerateClipList = vm::generateClipList
                         )
 
@@ -90,6 +94,7 @@ class MainActivity : ComponentActivity() {
                             onAddClip = vm::addClip,
                             onDeleteClip = vm::deleteClip,
                             onUpdateClipRange = vm::updateClipRange,
+                            onUpdateClipCropPosition = vm::updateClipCropPosition,
                             onStartDownloads = vm::startDownloads,
                             onPreviewMoment = { baseUrl, startSec ->
                                 val previewUrl = "$baseUrl&t=${startSec}s"
@@ -104,6 +109,8 @@ class MainActivity : ComponentActivity() {
                             queueState = queueState,
                             onBack = vm::navigateBack,
                             onOpenSettings = vm::openSettings,
+                            onPauseQueue = vm::pauseQueue,
+                            onResumeQueue = vm::resumeQueue,
                             onCancelAll = vm::cancelAllDownloads,
                             onRetryClip = vm::retryClip,
                             onUpdateYtDlp = vm::updateYtDlp,

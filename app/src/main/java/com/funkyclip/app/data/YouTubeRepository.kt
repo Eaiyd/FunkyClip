@@ -6,6 +6,7 @@ import com.funkyclip.app.core.ErrorClassifier
 import com.funkyclip.app.core.ErrorLogStore
 import com.funkyclip.app.core.PrefsStore
 import com.funkyclip.app.core.ReplayRanker
+import com.funkyclip.app.core.SrtHelper
 import com.funkyclip.app.core.StorageHelper
 import com.funkyclip.app.core.TimeUtils
 import com.funkyclip.app.core.YouTubeUrlValidator
@@ -19,14 +20,31 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 /**
- * Full on-device yt-dlp + FFmpeg engine wrapper with automatic self-healing repair
- * if the extracted yt-dlp archive ever hits EOFError / zipimport corruption.
+ * FunkyClip v1.1.0 on-device yt-dlp + FFmpeg engine:
+ * - Self-healing EOFError / zipimport auto-repair
+ * - Fast yt-dlp flags (--concurrent-fragments 4, --http-chunk-size 10M)
+ * - Smart download strategy: stream URL caching OR download-once-slice-locally
+ * - FFmpeg stream copy (-c copy) for 16:9 cuts & h264_mediacodec hardware crop for 9:16
+ * - Dynamic horizontal crop framing + optional burned-in SRT auto-captions
+ * - Live MB/s speed & ETA parsing
  */
 object YouTubeRepository {
 
     const val ACTIVE_PROCESS_ID = "funkyclip_active_download"
+    private const val STREAM_CACHE_TTL_MS = 30L * 60L * 1000L
+    private const val SHORT_VIDEO_THRESHOLD_SECONDS = 20L * 60L
+
+    private data class CachedStreamUrls(
+        val key: String,
+        val videoUrl: String,
+        val audioUrl: String?,
+        val fetchedAtMs: Long
+    )
+
+    private val speedRegex = Regex("at\\s+([0-9.]+\\s*[KMG]?i?B/s)", RegexOption.IGNORE_CASE)
 
     private val initMutex = Mutex()
     @Volatile
@@ -35,6 +53,45 @@ object YouTubeRepository {
     private var initError: String? = null
     @Volatile
     private var activeFfmpegProcess: Process? = null
+    @Volatile
+    private var streamCache: CachedStreamUrls? = null
+    @Volatile
+    private var cachedSourceVideo: Pair<String, File>? = null
+    @Volatile
+    private var cachedSubtitleFile: Pair<String, File>? = null
+
+    fun resolveStrategy(
+        mode: DownloadMode,
+        metadata: VideoMetadata,
+        clipCount: Int
+    ): DownloadMode {
+        return when (mode) {
+            DownloadMode.STREAM_CACHE -> DownloadMode.STREAM_CACHE
+            DownloadMode.DOWNLOAD_ONCE -> DownloadMode.DOWNLOAD_ONCE
+            DownloadMode.AUTO -> {
+                if (metadata.durationSeconds in 1L..SHORT_VIDEO_THRESHOLD_SECONDS && clipCount >= 3) {
+                    DownloadMode.DOWNLOAD_ONCE
+                } else {
+                    DownloadMode.STREAM_CACHE
+                }
+            }
+        }
+    }
+
+    fun clearSessionCache(deleteFiles: Boolean = true) {
+        if (deleteFiles) {
+            try {
+                cachedSourceVideo?.second?.takeIf { it.exists() }?.delete()
+            } catch (_: Exception) {
+            }
+            try {
+                cachedSubtitleFile?.second?.takeIf { it.exists() }?.delete()
+            } catch (_: Exception) {
+            }
+        }
+        cachedSourceVideo = null
+        cachedSubtitleFile = null
+    }
 
     suspend fun ensureInitialized(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
         if (isInitialized) return@withContext Result.success(Unit)
@@ -54,10 +111,6 @@ object YouTubeRepository {
         }
     }
 
-    /**
-     * Deletes any corrupted/truncated yt-dlp runtime files and re-extracts a fresh copy
-     * from the APK so EOFError / zipimport failures self-heal automatically.
-     */
     suspend fun repairYtDlpRuntime(context: Context): Result<String> = withContext(Dispatchers.IO) {
         initMutex.withLock {
             try {
@@ -71,6 +124,7 @@ object YouTubeRepository {
                     if (dir.exists()) dir.deleteRecursively()
                 }
                 isInitialized = false
+                streamCache = null
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
                 isInitialized = true
@@ -114,7 +168,6 @@ object YouTubeRepository {
             }
             Result.success(message)
         } catch (e: Exception) {
-            // If update left a partial/corrupted zip archive, wipe and repair cleanly
             if (ErrorClassifier.isCorruptedRuntime(e.message.orEmpty())) {
                 repairYtDlpRuntime(context)
             }
@@ -137,7 +190,6 @@ object YouTubeRepository {
                 )
             }
 
-            // Attempt once; if EOFError/zipimport corruption is detected, auto-repair and retry once.
             var lastError: Exception? = null
             for (attempt in 0..1) {
                 try {
@@ -197,11 +249,6 @@ object YouTubeRepository {
             Result.failure(lastError ?: IOException("Failed to fetch video metadata."))
         }
 
-
-    /**
-     * Fetches lightweight title, channel name, and thumbnail in ~200ms via YouTube oEmbed
-     * so the UI feels responsive while yt-dlp extracts duration and replay heatmap data.
-     */
     suspend fun fetchQuickPreview(rawUrl: String): VideoMetadata? = withContext(Dispatchers.IO) {
         val videoId = YouTubeUrlValidator.extractVideoId(rawUrl) ?: return@withContext null
         val canonicalUrl = YouTubeUrlValidator.toCanonicalUrl(rawUrl) ?: return@withContext null
@@ -253,11 +300,162 @@ object YouTubeRepository {
         return points
     }
 
+    private fun formatSelector(maxHeight: Int): String {
+        return "bv*[height<=$maxHeight][vcodec^=avc1]+ba[acodec^=mp4a]/" +
+            "bv*[height<=$maxHeight][ext=mp4]+ba[ext=m4a]/" +
+            "b[height<=$maxHeight][ext=mp4]/b[height<=$maxHeight]/b"
+    }
+
+    private fun parseSpeed(line: String): String? {
+        return speedRegex.find(line)?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun ensureSubtitlesCached(
+        context: Context,
+        metadata: VideoMetadata,
+        onProgress: (percent: Int, etaSeconds: Long?, speedText: String?, stageText: String) -> Unit
+    ): File? {
+        cachedSubtitleFile?.let { (id, file) ->
+            if (id == metadata.videoId && file.exists() && file.length() > 0L) return file
+        }
+        return try {
+            onProgress(3, null, null, "Fetching captions...")
+            val subDir = File(StorageHelper.getTempDir(context), "subs_${metadata.videoId}").apply {
+                if (exists()) deleteRecursively()
+                mkdirs()
+            }
+            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                addOption("--no-playlist")
+                addOption("--skip-download")
+                addOption("--write-auto-sub")
+                addOption("--write-sub")
+                addOption("--sub-lang", "en.*,en")
+                addOption("--sub-format", "srt")
+                addOption("--convert-subs", "srt")
+                addOption("--socket-timeout", "15")
+                addOption("-o", File(subDir, "captions.%(ext)s").absolutePath)
+            }
+            YoutubeDL.getInstance().execute(request, processId = ACTIVE_PROCESS_ID)
+            val srtFile = subDir.listFiles()
+                ?.firstOrNull { it.isFile && it.extension.equals("srt", ignoreCase = true) && it.length() > 0L }
+            if (srtFile != null) {
+                cachedSubtitleFile = metadata.videoId to srtFile
+            }
+            srtFile
+        } catch (e: Exception) {
+            ErrorLogStore.append(context, "SUBTITLES", "Skipping captions: ${e.message}")
+            null
+        }
+    }
+
+    private fun resolveDirectStreams(
+        context: Context,
+        metadata: VideoMetadata,
+        resolution: ResolutionOption
+    ): CachedStreamUrls? {
+        val cacheKey = "${metadata.videoId}_${resolution.maxHeight}"
+        val now = System.currentTimeMillis()
+        streamCache?.let { cached ->
+            if (cached.key == cacheKey && (now - cached.fetchedAtMs) < STREAM_CACHE_TTL_MS) {
+                return cached
+            }
+        }
+        return try {
+            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--extractor-args", "youtube:skip=translated_subs")
+                addOption("-f", formatSelector(resolution.maxHeight))
+                addOption("-g")
+                addOption("--socket-timeout", "15")
+            }
+            val response = YoutubeDL.getInstance().execute(request, processId = ACTIVE_PROCESS_ID)
+            val urls = response.out.orEmpty().lines().map { it.trim() }.filter { it.startsWith("http") }
+            if (urls.isNotEmpty()) {
+                val entry = CachedStreamUrls(
+                    key = cacheKey,
+                    videoUrl = urls[0],
+                    audioUrl = urls.getOrNull(1),
+                    fetchedAtMs = now
+                )
+                streamCache = entry
+                entry
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun ensureFullSourceCached(
+        context: Context,
+        metadata: VideoMetadata,
+        resolution: ResolutionOption,
+        onProgress: (percent: Int, etaSeconds: Long?, speedText: String?, stageText: String) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val cacheKey = "${metadata.videoId}_${resolution.maxHeight}"
+        cachedSourceVideo?.let { (key, file) ->
+            if (key == cacheKey && file.exists() && file.length() > 0L) {
+                return@withContext Result.success(file)
+            }
+        }
+
+        val cacheDir = File(StorageHelper.getTempDir(context), "source_$cacheKey").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        val outTemplate = File(cacheDir, "full_source.%(ext)s").absolutePath
+        try {
+            onProgress(2, null, null, "Downloading source once (${resolution.label})...")
+            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-mtime")
+                addOption("--no-part")
+                addOption("--no-check-certificates")
+                addOption("--newline")
+                addOption("--concurrent-fragments", "4")
+                addOption("--http-chunk-size", "10M")
+                addOption("--extractor-args", "youtube:skip=translated_subs")
+                addOption("--socket-timeout", "20")
+                addOption("--retries", "3")
+                addOption("--fragment-retries", "3")
+                addOption("-f", formatSelector(resolution.maxHeight))
+                addOption("--merge-output-format", "mp4")
+                addOption("-o", outTemplate)
+            }
+            YoutubeDL.getInstance().execute(
+                request = request,
+                processId = ACTIVE_PROCESS_ID
+            ) { progress, etaInSeconds, line ->
+                val rawPct = progress.toInt().coerceIn(0, 100)
+                val speed = parseSpeed(line)
+                val stage = if (line.contains("Merging", ignoreCase = true)) {
+                    "Merging source video & audio..."
+                } else {
+                    "Downloading source once ($rawPct%)..."
+                }
+                onProgress((rawPct * 60) / 100, etaInSeconds.takeIf { it > 0L }, speed, stage)
+            }
+            val downloaded = cacheDir.listFiles()
+                ?.filter { it.isFile && it.length() > 0L }
+                ?.maxByOrNull { it.lastModified() }
+                ?: return@withContext Result.failure(IOException("Source video download produced no file."))
+            cachedSourceVideo = cacheKey to downloaded
+            Result.success(downloaded)
+        } catch (e: Exception) {
+            cacheDir.deleteRecursively()
+            Result.failure(e)
+        }
+    }
+
     suspend fun downloadClipItem(
         context: Context,
         metadata: VideoMetadata,
         item: ClipQueueItem,
-        onProgress: (percent: Int, etaSeconds: Long?, stageText: String) -> Unit
+        strategy: DownloadMode,
+        onProgress: (percent: Int, etaSeconds: Long?, speedText: String?, stageText: String) -> Unit
     ): Result<SavedClipResult> = withContext(Dispatchers.IO) {
         val initRes = ensureInitialized(context)
         if (initRes.isFailure) {
@@ -273,7 +471,8 @@ object YouTubeRepository {
 
         val estimatedBytes = ClipValidator.estimateSizeMb(
             item.endSeconds - item.startSeconds,
-            item.aspectRatio.isVerticalCrop
+            item.aspectRatio.isVerticalCrop,
+            item.resolution.maxHeight
         ) * 1024L * 1024L
         val availableBytes = StorageHelper.getAvailableBytes(context)
         if (availableBytes in 1 until (estimatedBytes + StorageHelper.MIN_REQUIRED_BUFFER_BYTES)) {
@@ -287,71 +486,133 @@ object YouTubeRepository {
             )
         }
 
-        val rawTemplate = File(clipTempDir, "raw_segment.%(ext)s").absolutePath
-        val sectionArg = TimeUtils.toDownloadSectionArg(item.startSeconds, item.endSeconds)
         val isCrop = item.aspectRatio.isVerticalCrop
+        val clipDuration = (item.endSeconds - item.startSeconds).coerceAtLeast(1L)
 
         var lastError: Exception? = null
         for (attempt in 0..1) {
             try {
-                onProgress(0, null, "Downloading segment...")
-
-                val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-mtime")
-                    addOption("--no-part")
-                    addOption("--no-check-certificates")
-                    addOption("--socket-timeout", "20")
-                    addOption("--retries", "3")
-                    addOption("--fragment-retries", "3")
-                    addOption(
-                        "-f",
-                        "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b"
-                    )
-                    addOption("--merge-output-format", "mp4")
-                    addOption("--download-sections", sectionArg)
-                    addOption("--force-keyframes-at-cuts")
-                    addOption("-o", rawTemplate)
-                }
-
-                YoutubeDL.getInstance().execute(
-                    request = request,
-                    processId = ACTIVE_PROCESS_ID
-                ) { progress, etaInSeconds, line ->
-                    val rawPct = progress.toInt().coerceIn(0, 100)
-                    val scaledPct = if (isCrop) (rawPct * 72) / 100 else (rawPct * 96) / 100
-                    val stage = when {
-                        line.contains("Merging", ignoreCase = true) ||
-                            line.contains("ffmpeg", ignoreCase = true) -> "Trimming & merging audio..."
-                        rawPct > 0 -> "Downloading segment ($rawPct%)..."
-                        else -> "Downloading segment..."
-                    }
-                    onProgress(scaledPct, etaInSeconds.takeIf { it > 0L }, stage)
-                }
-
-                val rawFile = clipTempDir.listFiles()
-                    ?.filter { it.isFile && it.length() > 0L }
-                    ?.maxByOrNull { it.lastModified() }
-                    ?: return@withContext Result.failure(
-                        IllegalStateException("yt-dlp finished, but no video file was produced.")
-                    )
-
-                val fileToPublish = if (isCrop) {
-                    onProgress(76, null, "Cropping 9:16...")
-                    val croppedFile = File(clipTempDir, "cropped_9x16.mp4")
-                    val cropRes = runCenterCrop9x16(context, rawFile, croppedFile)
-                    if (cropRes.isFailure) {
-                        clipTempDir.deleteRecursively()
-                        return@withContext Result.failure(
-                            cropRes.exceptionOrNull() ?: IOException("9:16 FFmpeg crop failed.")
+                val trimmedSrtFile: File? = if (item.includeCaptions) {
+                    val fullSrt = ensureSubtitlesCached(context, metadata, onProgress)
+                    if (fullSrt != null) {
+                        val trimmed = SrtHelper.trimSrt(
+                            fullSrt.readText(Charsets.UTF_8),
+                            item.startSeconds,
+                            item.endSeconds
                         )
+                        if (trimmed.isNotBlank()) {
+                            File(clipTempDir, "clip.srt").apply { writeText(trimmed, Charsets.UTF_8) }
+                        } else null
+                    } else null
+                } else null
+
+                val rawFile: File = if (strategy == DownloadMode.DOWNLOAD_ONCE) {
+                    val sourceRes = ensureFullSourceCached(context, metadata, item.resolution, onProgress)
+                    val sourceFile = sourceRes.getOrElse { throw it }
+                    val localCut = File(clipTempDir, "local_cut.mp4")
+                    onProgress(65, null, null, "Cutting clip locally (fast)...")
+                    val cutRes = runFastStreamCopyCut(context, sourceFile, localCut, item.startSeconds, clipDuration)
+                    if (cutRes.isFailure) throw cutRes.exceptionOrNull() ?: IOException("Local cut failed.")
+                    localCut
+                } else {
+                    // STREAM_CACHE: try direct cached URLs with FFmpeg fast seek & stream copy first
+                    onProgress(5, null, null, "Resolving cached stream link...")
+                    val cachedUrls = resolveDirectStreams(context, metadata, item.resolution)
+                    val fastCutFile = File(clipTempDir, "stream_cut.mp4")
+                    val usedFastStream = if (cachedUrls != null) {
+                        onProgress(20, null, null, "Downloading clip (stream cache)...")
+                        val streamRes = runRemoteStreamCut(
+                            context = context,
+                            videoUrl = cachedUrls.videoUrl,
+                            audioUrl = cachedUrls.audioUrl,
+                            outputFile = fastCutFile,
+                            startSeconds = item.startSeconds,
+                            durationSeconds = clipDuration
+                        )
+                        streamRes.isSuccess && fastCutFile.exists() && fastCutFile.length() > 0L
+                    } else false
+
+                    if (usedFastStream) {
+                        fastCutFile
+                    } else {
+                        // Reliable fallback: yt-dlp with faster multi-fragment flags
+                        val rawTemplate = File(clipTempDir, "raw_segment.%(ext)s").absolutePath
+                        val sectionArg = TimeUtils.toDownloadSectionArg(item.startSeconds, item.endSeconds)
+                        val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                            addOption("--no-playlist")
+                            addOption("--no-mtime")
+                            addOption("--no-part")
+                            addOption("--no-check-certificates")
+                            addOption("--newline")
+                            addOption("--concurrent-fragments", "4")
+                            addOption("--http-chunk-size", "10M")
+                            addOption("--extractor-args", "youtube:skip=translated_subs")
+                            addOption("--socket-timeout", "20")
+                            addOption("--retries", "3")
+                            addOption("--fragment-retries", "3")
+                            addOption("-f", formatSelector(item.resolution.maxHeight))
+                            addOption("--merge-output-format", "mp4")
+                            addOption("--download-sections", sectionArg)
+                            addOption("-o", rawTemplate)
+                        }
+
+                        YoutubeDL.getInstance().execute(
+                            request = request,
+                            processId = ACTIVE_PROCESS_ID
+                        ) { progress, etaInSeconds, line ->
+                            val rawPct = progress.toInt().coerceIn(0, 100)
+                            val scaledPct = if (isCrop || trimmedSrtFile != null) (rawPct * 70) / 100 else (rawPct * 95) / 100
+                            val speed = parseSpeed(line)
+                            val stage = when {
+                                line.contains("Merging", ignoreCase = true) ||
+                                    line.contains("ffmpeg", ignoreCase = true) -> "Trimming & merging audio..."
+                                rawPct > 0 -> "Downloading segment ($rawPct%)..."
+                                else -> "Downloading segment..."
+                            }
+                            onProgress(scaledPct, etaInSeconds.takeIf { it > 0L }, speed, stage)
+                        }
+
+                        clipTempDir.listFiles()
+                            ?.filter { it.isFile && it.extension.equals("mp4", true) && it.length() > 0L }
+                            ?.maxByOrNull { it.lastModified() }
+                            ?: clipTempDir.listFiles()
+                                ?.filter { it.isFile && !it.extension.equals("srt", true) && it.length() > 0L }
+                                ?.maxByOrNull { it.lastModified() }
+                            ?: throw IllegalStateException("yt-dlp finished, but no video file was produced.")
                     }
-                    croppedFile
+                }
+
+                val fileToPublish = if (isCrop || trimmedSrtFile != null) {
+                    val stageMsg = when {
+                        isCrop && trimmedSrtFile != null -> "Cropping 9:16 + burning captions..."
+                        isCrop -> "Cropping 9:16 (${item.resolution.label})..."
+                        else -> "Burning captions..."
+                    }
+                    onProgress(76, null, null, stageMsg)
+                    val processedFile = File(clipTempDir, "processed.mp4")
+                    val procRes = runVideoTransform(
+                        context = context,
+                        inputFile = rawFile,
+                        outputFile = processedFile,
+                        isVerticalCrop = isCrop,
+                        resolution = item.resolution,
+                        cropPosition = item.cropPosition,
+                        srtFile = trimmedSrtFile
+                    )
+                    if (procRes.isSuccess) {
+                        processedFile
+                    } else if (!isCrop && trimmedSrtFile != null) {
+                        // Gracefully ship the clean clip without captions if libass isn't compiled in
+                        ErrorLogStore.append(context, "CAPTIONS_SKIPPED", procRes.exceptionOrNull()?.message.orEmpty())
+                        rawFile
+                    } else {
+                        throw procRes.exceptionOrNull() ?: IOException("Video processing failed.")
+                    }
                 } else {
                     rawFile
                 }
 
-                onProgress(98, null, "Saving to Downloads/FunkyClip...")
+                onProgress(98, null, null, "Saving to Downloads/FunkyClip...")
                 val saved = MediaStorePublisher.publishToDownloads(context, fileToPublish, item.fileName)
                 clipTempDir.deleteRecursively()
                 return@withContext Result.success(saved)
@@ -359,7 +620,7 @@ object YouTubeRepository {
                 lastError = e
                 val rawMsg = e.stackTraceToString()
                 if (attempt == 0 && ErrorClassifier.isCorruptedRuntime(rawMsg)) {
-                    onProgress(0, null, "Repairing yt-dlp engine...")
+                    onProgress(0, null, null, "Repairing yt-dlp engine...")
                     val repair = repairYtDlpRuntime(context)
                     if (repair.isSuccess) continue
                 }
@@ -372,10 +633,125 @@ object YouTubeRepository {
         Result.failure(lastError ?: IOException("Download failed."))
     }
 
-    private fun runCenterCrop9x16(
+    private fun runFastStreamCopyCut(
         context: Context,
         inputFile: File,
-        outputFile: File
+        outputFile: File,
+        startSeconds: Long,
+        durationSeconds: Long
+    ): Result<File> {
+        val cmd = listOf(
+            "-y",
+            "-ss", startSeconds.toString(),
+            "-i", inputFile.absolutePath,
+            "-t", durationSeconds.toString(),
+            "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
+            "-movflags", "+faststart",
+            outputFile.absolutePath
+        )
+        return runFfmpeg(context, cmd, outputFile, "Stream-copy cut")
+    }
+
+    private fun runRemoteStreamCut(
+        context: Context,
+        videoUrl: String,
+        audioUrl: String?,
+        outputFile: File,
+        startSeconds: Long,
+        durationSeconds: Long
+    ): Result<File> {
+        val cmd = mutableListOf(
+            "-y",
+            "-reconnect", "1",
+            "-reconnect_streamed", "1",
+            "-reconnect_delay_max", "5",
+            "-ss", startSeconds.toString(),
+            "-i", videoUrl
+        )
+        if (!audioUrl.isNullOrBlank()) {
+            cmd.addAll(
+                listOf(
+                    "-reconnect", "1",
+                    "-reconnect_streamed", "1",
+                    "-reconnect_delay_max", "5",
+                    "-ss", startSeconds.toString(),
+                    "-i", audioUrl
+                )
+            )
+        }
+        cmd.addAll(
+            listOf(
+                "-t", durationSeconds.toString(),
+                "-c", "copy",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart",
+                outputFile.absolutePath
+            )
+        )
+        return runFfmpeg(context, cmd, outputFile, "Remote stream-copy cut")
+    }
+
+    private fun runVideoTransform(
+        context: Context,
+        inputFile: File,
+        outputFile: File,
+        isVerticalCrop: Boolean,
+        resolution: ResolutionOption,
+        cropPosition: Float,
+        srtFile: File?
+    ): Result<File> {
+        val filters = mutableListOf<String>()
+        if (isVerticalCrop) {
+            val pan = String.format(Locale.US, "%.3f", cropPosition.coerceIn(0f, 1f))
+            val w = resolution.verticalWidth
+            val h = resolution.verticalHeight
+            filters.add("crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9):(iw-ow)*$pan:(ih-oh)/2")
+            filters.add("scale=$w:$h:force_original_aspect_ratio=decrease")
+            filters.add("pad=$w:$h:(ow-iw)/2:(oh-ih)/2")
+        }
+        if (srtFile != null && srtFile.exists() && srtFile.length() > 0L) {
+            val escapedPath = srtFile.absolutePath.replace(":", "\\:").replace("'", "\\'")
+            filters.add(
+                "subtitles='$escapedPath':force_style='Fontsize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Alignment=2,MarginV=36'"
+            )
+        }
+        val vf = filters.joinToString(",")
+
+        // Try Android hardware encoder (h264_mediacodec) first for much faster phone exports
+        val hwCmd = listOf(
+            "-y",
+            "-i", inputFile.absolutePath,
+            "-vf", vf,
+            "-c:v", "h264_mediacodec",
+            "-b:v", if (resolution == ResolutionOption.P1080) "5M" else "2500k",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            outputFile.absolutePath
+        )
+        val hwResult = runFfmpeg(context, hwCmd, outputFile, "Hardware encode")
+        if (hwResult.isSuccess) return hwResult
+
+        // Fallback to software ultrafast x264
+        val swCmd = listOf(
+            "-y",
+            "-i", inputFile.absolutePath,
+            "-vf", vf,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", "24",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            outputFile.absolutePath
+        )
+        return runFfmpeg(context, swCmd, outputFile, "Software x264 encode")
+    }
+
+    private fun runFfmpeg(
+        context: Context,
+        args: List<String>,
+        outputFile: File,
+        label: String
     ): Result<File> {
         val ffmpegBinary = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
         if (!ffmpegBinary.exists()) {
@@ -383,21 +759,7 @@ object YouTubeRepository {
                 IOException("Bundled FFmpeg binary not found at ${ffmpegBinary.absolutePath}.")
             )
         }
-
-        val cropFilter = "crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9):(iw-ow)/2:(ih-oh)/2,scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2"
-        val cmd = listOf(
-            ffmpegBinary.absolutePath,
-            "-y",
-            "-i", inputFile.absolutePath,
-            "-vf", cropFilter,
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "23",
-            "-c:a", "copy",
-            "-movflags", "+faststart",
-            outputFile.absolutePath
-        )
-
+        val cmd = listOf(ffmpegBinary.absolutePath) + args
         val libPaths = listOf(
             context.applicationInfo.nativeLibraryDir,
             File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath,
@@ -428,7 +790,7 @@ object YouTubeRepository {
                 Result.success(outputFile)
             } else {
                 val errText = outputTail.toString().trim().ifBlank { "FFmpeg exited with code $exitCode." }
-                Result.failure(IOException("9:16 crop failed (exit $exitCode): $errText"))
+                Result.failure(IOException("$label failed (exit $exitCode): $errText"))
             }
         } catch (e: Exception) {
             activeFfmpegProcess = null

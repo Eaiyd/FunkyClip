@@ -1,0 +1,70 @@
+package com.funkyclip.app.core
+
+/**
+ * Parses and trims SRT subtitle files to a specific clip time window so burned-in
+ * captions align cleanly starting at 00:00:00,000.
+ */
+object SrtHelper {
+
+    private val timeRegex = Regex(
+        "(\\d{2}):(\\d{2}):(\\d{2})[,.:](\\d{3})\\s*-->\\s*(\\d{2}):(\\d{2}):(\\d{2})[,.:](\\d{3})"
+    )
+
+    fun trimSrt(rawSrt: String, startSeconds: Long, endSeconds: Long): String {
+        val startMs = startSeconds * 1000L
+        val endMs = endSeconds * 1000L
+        if (endMs <= startMs) return ""
+
+        val blocks = rawSrt.replace("\r\n", "\n").replace("\r", "\n").split(Regex("\n\n+"))
+        val out = StringBuilder()
+        var idx = 1
+
+        for (block in blocks) {
+            val lines = block.trim().lines().filter { it.isNotBlank() }
+            if (lines.size < 2) continue
+            val timeLineIdx = lines.indexOfFirst { timeRegex.containsMatchIn(it) }
+            if (timeLineIdx < 0) continue
+
+            val match = timeRegex.find(lines[timeLineIdx]) ?: continue
+            val g = match.groupValues
+            val cueStart = toMs(g[1], g[2], g[3], g[4])
+            val cueEnd = toMs(g[5], g[6], g[7], g[8])
+            if (cueEnd <= startMs || cueStart >= endMs) continue
+
+            val adjStart = (cueStart - startMs).coerceAtLeast(0L)
+            val adjEnd = (cueEnd - startMs).coerceAtMost(endMs - startMs)
+            if (adjEnd <= adjStart) continue
+
+            val text = lines.drop(timeLineIdx + 1)
+                .joinToString("\n")
+                .replace(Regex("<[^>]+>"), "")
+                .trim()
+            if (text.isBlank()) continue
+
+            out.append(idx++).append('\n')
+                .append(formatSrtTime(adjStart))
+                .append(" --> ")
+                .append(formatSrtTime(adjEnd))
+                .append('\n')
+                .append(text)
+                .append("\n\n")
+        }
+        return out.toString()
+    }
+
+    private fun toMs(h: String, m: String, s: String, ms: String): Long {
+        return (h.toLongOrNull() ?: 0L) * 3_600_000L +
+            (m.toLongOrNull() ?: 0L) * 60_000L +
+            (s.toLongOrNull() ?: 0L) * 1_000L +
+            (ms.toLongOrNull() ?: 0L)
+    }
+
+    private fun formatSrtTime(totalMs: Long): String {
+        val safe = totalMs.coerceAtLeast(0L)
+        val h = safe / 3_600_000L
+        val m = (safe % 3_600_000L) / 60_000L
+        val s = (safe % 60_000L) / 1_000L
+        val ms = safe % 1_000L
+        return String.format("%02d:%02d:%02d,%03d", h, m, s, ms)
+    }
+}

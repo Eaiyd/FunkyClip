@@ -32,6 +32,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -55,6 +57,8 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.funkyclip.app.core.TimeUtils
 import com.funkyclip.app.data.AspectRatioOption
+import com.funkyclip.app.data.DownloadMode
+import com.funkyclip.app.data.ResolutionOption
 import com.funkyclip.app.ui.FunkyUiState
 import com.funkyclip.app.ui.components.StickyPillCtaBar
 import com.funkyclip.app.ui.theme.FunkyColors
@@ -70,6 +74,10 @@ fun ClipSettingsScreen(
     onClipCountChanged: (String) -> Unit,
     onTargetLengthChanged: (Long) -> Unit,
     onAspectRatioChanged: (AspectRatioOption) -> Unit,
+    onResolutionChanged: (ResolutionOption) -> Unit,
+    onDownloadModeChanged: (DownloadMode) -> Unit,
+    onDefaultCropPositionChanged: (Float) -> Unit,
+    onIncludeCaptionsChanged: (Boolean) -> Unit,
     onGenerateClipList: () -> Unit
 ) {
     val meta = state.videoMetadata ?: return
@@ -288,7 +296,7 @@ fun ClipSettingsScreen(
                 }
             }
 
-            // Card 3: Aspect Ratio Visual Toggle Cards
+            // Card 3: Aspect Ratio & Horizontal Crop Framing
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
@@ -310,8 +318,9 @@ fun ClipSettingsScreen(
                     ) {
                         AspectRatioCard(
                             title = "Original 16:9",
-                            subtitle = "Default • Fast",
+                            subtitle = "Stream copy • Fastest",
                             isVertical = false,
+                            cropPosition = state.defaultCropPosition,
                             selected = state.aspectRatio == AspectRatioOption.ORIGINAL_16_9,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -320,9 +329,10 @@ fun ClipSettingsScreen(
                             }
                         )
                         AspectRatioCard(
-                            title = "Center-crop 9:16",
-                            subtitle = "Vertical Shorts",
+                            title = "Vertical 9:16",
+                            subtitle = "Shorts • Pan crop",
                             isVertical = true,
+                            cropPosition = state.defaultCropPosition,
                             selected = state.aspectRatio == AspectRatioOption.CROP_9_16,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -331,10 +341,136 @@ fun ClipSettingsScreen(
                             }
                         )
                     }
+                    if (state.aspectRatio == AspectRatioOption.CROP_9_16) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Crop framing", fontSize = 13.sp, color = FunkyColors.TextSecondary)
+                                Text(
+                                    text = when {
+                                        state.defaultCropPosition < 0.35f -> "Left"
+                                        state.defaultCropPosition > 0.65f -> "Right"
+                                        else -> "Center"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FunkyColors.Ember
+                                )
+                            }
+                            Slider(
+                                value = state.defaultCropPosition,
+                                onValueChange = onDefaultCropPositionChanged,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = FunkyColors.Ember,
+                                    activeTrackColor = FunkyColors.Ember,
+                                    inactiveTrackColor = FunkyColors.SurfaceVariant
+                                )
+                            )
+                        }
+                    }
                 }
             }
 
-            // Inline Capacity Warning
+            // Card 4: Speed, Resolution & Captions
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = FunkyColors.Surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Resolution",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FunkyColors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ResolutionOption.entries.forEach { res ->
+                            PresetPill(
+                                text = if (res == ResolutionOption.P720) "720p ★" else res.label,
+                                selected = state.resolution == res,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onResolutionChanged(res)
+                                }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Download engine mode",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FunkyColors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DownloadMode.entries.forEach { mode ->
+                            val shortLabel = when (mode) {
+                                DownloadMode.AUTO -> "Auto"
+                                DownloadMode.STREAM_CACHE -> "Stream"
+                                DownloadMode.DOWNLOAD_ONCE -> "Once"
+                            }
+                            PresetPill(
+                                text = shortLabel,
+                                selected = state.downloadMode == mode,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onDownloadModeChanged(mode)
+                                }
+                            )
+                        }
+                    }
+                    Text(
+                        text = state.downloadMode.subtitle,
+                        fontSize = 12.sp,
+                        color = FunkyColors.TextSecondary,
+                        lineHeight = 16.sp
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Burn-in auto captions",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FunkyColors.TextPrimary
+                            )
+                            Text(
+                                text = "Adds English YouTube subtitles if available",
+                                fontSize = 12.sp,
+                                color = FunkyColors.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = state.includeCaptions,
+                            onCheckedChange = onIncludeCaptionsChanged,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = FunkyColors.Ember
+                            )
+                        )
+                    }
+                }
+            }
+
             if (previewWarning != null) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -399,6 +535,7 @@ private fun AspectRatioCard(
     title: String,
     subtitle: String,
     isVertical: Boolean,
+    cropPosition: Float,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -433,9 +570,11 @@ private fun AspectRatioCard(
                 )
                 if (isVertical) {
                     val cropW = (size.height - 8f) * (9f / 16f)
+                    val maxLeft = (size.width - 8f - cropW).coerceAtLeast(0f)
+                    val leftX = 4f + maxLeft * cropPosition.coerceIn(0f, 1f)
                     drawRoundRect(
                         color = accent,
-                        topLeft = Offset((size.width - cropW) / 2f, 4f),
+                        topLeft = Offset(leftX, 4f),
                         size = Size(cropW, size.height - 8f),
                         cornerRadius = CornerRadius(6f, 6f),
                         style = Stroke(width = 4f)

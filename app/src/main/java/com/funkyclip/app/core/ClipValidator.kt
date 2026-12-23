@@ -51,10 +51,6 @@ object ClipValidator {
         return ValidationResult(true)
     }
 
-    /**
-     * Validates every clip in a list and returns a map of clipId -> error message.
-     * An empty map means all clips are valid and ready to download.
-     */
     fun validateClipList(
         clips: List<RangeEntry>,
         videoDurationSeconds: Long
@@ -68,7 +64,6 @@ object ClipValidator {
             }
         }
 
-        // Pairwise overlap detection
         for (i in clips.indices) {
             val a = clips[i]
             if (a.startSeconds >= a.endSeconds) continue
@@ -86,10 +81,6 @@ object ClipValidator {
         return errors
     }
 
-    /**
-     * Finds the first free slot of length `preferredLength` (or MIN_CLIP_SECONDS)
-     * that does not overlap any existing clips. Returns null if the timeline is full.
-     */
     fun findNextFreeSlot(
         existing: List<RangeEntry>,
         videoDurationSeconds: Long,
@@ -121,9 +112,18 @@ object ClipValidator {
         return null
     }
 
-    fun estimateSizeMb(clipDurationSeconds: Long, isVerticalCrop: Boolean = false): Long {
+    fun estimateSizeMb(
+        clipDurationSeconds: Long,
+        isVerticalCrop: Boolean = false,
+        maxHeight: Int = 720
+    ): Long {
         val safe = clipDurationSeconds.coerceAtLeast(1L)
-        val kbPerSec = if (isVerticalCrop) 300L else 350L
+        val baseKbPerSec = when {
+            maxHeight <= 480 -> 180L
+            maxHeight >= 1080 -> 620L
+            else -> 350L
+        }
+        val kbPerSec = if (isVerticalCrop) (baseKbPerSec * 85L) / 100L else baseKbPerSec
         return ((safe * kbPerSec) / 1024L).coerceAtLeast(2L)
     }
 
@@ -133,17 +133,18 @@ object ClipValidator {
         clipNumber: Int,
         startSeconds: Long,
         endSeconds: Long,
-        isVerticalCrop: Boolean
+        isVerticalCrop: Boolean,
+        resolutionLabel: String = "720p"
     ): String {
         val cleanTitle = title
             .replace(Regex("[^A-Za-z0-9 _-]+"), "")
             .trim()
-            .replace(Regex("\\s+"), "_")
+            .replace(Regex("\s+"), "_")
             .take(36)
             .ifEmpty { "clip_$videoId" }
         val startTag = TimeUtils.formatTimestamp(startSeconds).replace(':', '-')
         val endTag = TimeUtils.formatTimestamp(endSeconds).replace(':', '-')
         val ratioTag = if (isVerticalCrop) "9x16" else "16x9"
-        return "FunkyClip_${clipNumber}_${cleanTitle}_${startTag}_to_${endTag}_${ratioTag}.mp4"
+        return "FunkyClip_${clipNumber}_${cleanTitle}_${startTag}_to_${endTag}_${ratioTag}_${resolutionLabel}.mp4"
     }
 }

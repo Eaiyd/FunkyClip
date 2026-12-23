@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -69,6 +70,8 @@ fun DownloadProgressScreen(
     queueState: QueueProgressState,
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onPauseQueue: () -> Unit,
+    onResumeQueue: () -> Unit,
     onCancelAll: () -> Unit,
     onRetryClip: (String) -> Unit,
     onUpdateYtDlp: () -> Unit,
@@ -113,9 +116,17 @@ fun DownloadProgressScreen(
         bottomBar = {
             if (!queueState.isRunning && queueState.items.isNotEmpty()) {
                 StickyPillCtaBar(
-                    ctaText = "Done — Back to Home",
+                    ctaText = if (queueState.isPaused && queueState.hasPendingItems) {
+                        "Resume Queue"
+                    } else {
+                        "Done — Back to Home"
+                    },
                     enabled = true,
-                    onClick = onDone
+                    onClick = if (queueState.isPaused && queueState.hasPendingItems) {
+                        onResumeQueue
+                    } else {
+                        onDone
+                    }
                 )
             }
         }
@@ -127,7 +138,6 @@ fun DownloadProgressScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Overall Progress Header
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -177,33 +187,66 @@ fun DownloadProgressScreen(
                                 .clip(RoundedCornerShape(999.dp))
                         )
 
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusPill(queueState.activeStrategyLabel, FunkyColors.Cyan)
+                            StatusPill(queueState.resolution.label, FunkyColors.TextSecondary)
+                            if (queueState.includeCaptions) {
+                                StatusPill("CC", FunkyColors.Ember)
+                            }
+                        }
+
                         Text(
-                            text = if (queueState.isRunning) {
-                                "Safe to leave the app — check your notification bar."
-                            } else if (queueState.isCancelled) {
-                                "Queue cancelled. Temporary files were cleaned up."
-                            } else {
-                                "Queue finished (${queueState.aspectRatio.label})."
+                            text = when {
+                                queueState.isRunning -> "Safe to leave the app — live speed & ETA appear in your notification."
+                                queueState.isPaused -> "Queue paused & saved. You can resume even after closing the app."
+                                queueState.isCancelled -> "Queue cancelled. Temporary files were cleaned up."
+                                else -> "Queue finished (${queueState.aspectRatio.label})."
                             },
                             fontSize = 12.sp,
                             color = FunkyColors.TextSecondary
                         )
 
                         if (queueState.isRunning) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onPauseQueue,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, FunkyColors.Ember.copy(alpha = 0.6f)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp), tint = FunkyColors.Ember)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pause", color = FunkyColors.Ember)
+                                }
+                                OutlinedButton(
+                                    onClick = onCancelAll,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, FunkyColors.Divider),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Cancel All", color = FunkyColors.TextPrimary)
+                                }
+                            }
+                        } else if (queueState.isPaused && queueState.hasPendingItems) {
                             OutlinedButton(
                                 onClick = onCancelAll,
                                 shape = RoundedCornerShape(999.dp),
                                 border = BorderStroke(1.dp, FunkyColors.Divider),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Cancel All", color = FunkyColors.TextPrimary)
+                                Text("Discard Saved Queue", color = FunkyColors.TextSecondary)
                             }
                         }
                     }
                 }
             }
 
-            // Special Amber Banner if yt-dlp update may resolve block
             if (queueState.hasYtDlpBlockError) {
                 item {
                     Surface(
@@ -253,7 +296,6 @@ fun DownloadProgressScreen(
                 }
             }
 
-            // Per-Clip Status Cards
             items(queueState.items, key = { it.clipId }) { item ->
                 QueueClipCard(
                     item = item,
@@ -279,6 +321,7 @@ private fun QueueClipCard(
         is ClipTaskStatus.Completed -> FunkyColors.Success.copy(alpha = 0.6f)
         is ClipTaskStatus.Failed -> FunkyColors.Error
         is ClipTaskStatus.Running -> FunkyColors.Ember.copy(alpha = 0.6f)
+        is ClipTaskStatus.Paused -> FunkyColors.Warning.copy(alpha = 0.5f)
         else -> FunkyColors.Divider
     }
 
@@ -313,6 +356,7 @@ private fun QueueClipCard(
 
                 when (status) {
                     is ClipTaskStatus.Queued -> StatusPill("Waiting...", FunkyColors.TextSecondary)
+                    is ClipTaskStatus.Paused -> StatusPill("Paused", FunkyColors.Warning)
                     is ClipTaskStatus.Running -> Text(
                         text = "${status.percent}%",
                         fontSize = 13.sp,
@@ -347,8 +391,10 @@ private fun QueueClipCard(
                             .height(6.dp)
                             .clip(RoundedCornerShape(999.dp))
                     )
+                    val speedPart = status.speedText?.let { " • $it" } ?: ""
+                    val etaPart = status.etaSeconds?.let { " • ETA ${it}s" } ?: ""
                     Text(
-                        text = status.stageText + (status.etaSeconds?.let { " • ETA ${it}s" } ?: ""),
+                        text = status.stageText + speedPart + etaPart,
                         fontSize = 12.sp,
                         color = FunkyColors.TextSecondary,
                         style = TabularStyle
@@ -437,7 +483,7 @@ private fun QueueClipCard(
                     }
                 }
 
-                is ClipTaskStatus.Queued -> {}
+                is ClipTaskStatus.Queued, is ClipTaskStatus.Paused -> {}
             }
         }
     }

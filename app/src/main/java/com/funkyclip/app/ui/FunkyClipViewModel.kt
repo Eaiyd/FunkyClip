@@ -14,7 +14,9 @@ import com.funkyclip.app.core.YouTubeUrlValidator
 import com.funkyclip.app.data.AppScreen
 import com.funkyclip.app.data.AspectRatioOption
 import com.funkyclip.app.data.ClipDraft
+import com.funkyclip.app.data.DownloadMode
 import com.funkyclip.app.data.QueueProgressState
+import com.funkyclip.app.data.ResolutionOption
 import com.funkyclip.app.data.VideoMetadata
 import com.funkyclip.app.data.YouTubeRepository
 import com.funkyclip.app.service.DownloadForegroundService
@@ -41,6 +43,10 @@ data class FunkyUiState(
     val clipCountInput: String = "3",
     val targetLengthSeconds: Long = 30L,
     val aspectRatio: AspectRatioOption = AspectRatioOption.ORIGINAL_16_9,
+    val resolution: ResolutionOption = ResolutionOption.P720,
+    val downloadMode: DownloadMode = DownloadMode.AUTO,
+    val defaultCropPosition: Float = 0.5f,
+    val includeCaptions: Boolean = false,
 
     // Screen 3: Clip List
     val clips: List<ClipDraft> = emptyList(),
@@ -83,7 +89,11 @@ data class FunkyUiState(
 
     val estimatedTotalSizeMb: Long
         get() = clips.sumOf {
-            ClipValidator.estimateSizeMb(it.durationSeconds, aspectRatio.isVerticalCrop)
+            ClipValidator.estimateSizeMb(
+                it.durationSeconds,
+                aspectRatio.isVerticalCrop,
+                resolution.maxHeight
+            )
         }
 
     val canDownloadAll: Boolean
@@ -98,6 +108,10 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
     val queueState: StateFlow<QueueProgressState> = DownloadForegroundService.queueState
 
     init {
+        val restored = DownloadForegroundService.restoreSavedQueue(getApplication())
+        if (restored && DownloadForegroundService.queueState.value.hasPendingItems) {
+            _uiState.update { it.copy(currentScreen = AppScreen.DOWNLOAD_PROGRESS) }
+        }
         refreshDiagnostics()
         viewModelScope.launch {
             YouTubeRepository.ensureInitialized(getApplication())
@@ -171,7 +185,6 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
-            // Instant lightweight preview so title/thumbnail show fast while yt-dlp loads
             launch {
                 val quick = YouTubeRepository.fetchQuickPreview(rawUrl)
                 if (quick != null) {
@@ -240,6 +253,28 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(aspectRatio = option) }
     }
 
+    fun onResolutionChanged(option: ResolutionOption) {
+        _uiState.update { it.copy(resolution = option) }
+    }
+
+    fun onDownloadModeChanged(mode: DownloadMode) {
+        _uiState.update { it.copy(downloadMode = mode) }
+    }
+
+    fun onDefaultCropPositionChanged(position: Float) {
+        val clamped = position.coerceIn(0f, 1f)
+        _uiState.update { state ->
+            state.copy(
+                defaultCropPosition = clamped,
+                clips = state.clips.map { it.copy(cropPosition = clamped) }
+            )
+        }
+    }
+
+    fun onIncludeCaptionsChanged(enabled: Boolean) {
+        _uiState.update { it.copy(includeCaptions = enabled) }
+    }
+
     fun generateClipList() {
         val state = _uiState.value
         val meta = state.videoMetadata ?: return
@@ -271,7 +306,8 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 startSeconds = window.startSeconds,
                 endSeconds = window.endSeconds,
                 isPeakReplay = meta.hasReplayData && window.averageScore > 0.0,
-                avgReplayScore = window.averageScore
+                avgReplayScore = window.averageScore,
+                cropPosition = state.defaultCropPosition
             )
         }
 
@@ -313,7 +349,8 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 number = state.clips.size + 1,
                 startSeconds = slot.first,
                 endSeconds = slot.second,
-                isPeakReplay = false
+                isPeakReplay = false,
+                cropPosition = state.defaultCropPosition
             )
         )
         _uiState.update {
@@ -359,6 +396,17 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun updateClipCropPosition(clipId: String, position: Float) {
+        val clamped = position.coerceIn(0f, 1f)
+        _uiState.update { state ->
+            state.copy(
+                clips = state.clips.map { clip ->
+                    if (clip.id == clipId) clip.copy(cropPosition = clamped) else clip
+                }
+            )
+        }
+    }
+
     fun startDownloads() {
         val state = _uiState.value
         val meta = state.videoMetadata ?: return
@@ -378,8 +426,19 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             context = getApplication(),
             metadata = meta,
             clips = state.clips,
-            aspectRatio = state.aspectRatio
+            aspectRatio = state.aspectRatio,
+            resolution = state.resolution,
+            downloadMode = state.downloadMode,
+            includeCaptions = state.includeCaptions
         )
+    }
+
+    fun pauseQueue() {
+        DownloadForegroundService.pauseQueue(getApplication())
+    }
+
+    fun resumeQueue() {
+        DownloadForegroundService.resumeQueue(getApplication())
     }
 
     fun retryClip(clipId: String) {
@@ -391,7 +450,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun backToHomeAfterComplete() {
-        DownloadForegroundService.resetState()
+        DownloadForegroundService.resetState(getApplication())
         _uiState.update { it.copy(currentScreen = AppScreen.HOME) }
         refreshDiagnostics()
     }
@@ -456,7 +515,6 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-
     fun repairYtDlp() {
         if (_uiState.value.isUpdatingYtDlp) return
         _uiState.update {
@@ -491,6 +549,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun cleanTempFiles(): Long {
+        YouTubeRepository.clearSessionCache(deleteFiles = true)
         val freed = StorageHelper.cleanTempDir(getApplication())
         refreshDiagnostics()
         return freed

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,7 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -66,6 +69,7 @@ import com.funkyclip.app.ui.components.StatusPill
 import com.funkyclip.app.ui.components.StickyPillCtaBar
 import com.funkyclip.app.ui.theme.FunkyColors
 import com.funkyclip.app.ui.theme.TabularStyle
+import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +80,7 @@ fun ClipListScreen(
     onAddClip: () -> Unit,
     onDeleteClip: (String) -> Unit,
     onUpdateClipRange: (clipId: String, startSec: Long, endSec: Long) -> Unit,
+    onUpdateClipCropPosition: (clipId: String, position: Float) -> Unit,
     onStartDownloads: () -> Unit,
     onPreviewMoment: (videoUrl: String, startSeconds: Long) -> Unit
 ) {
@@ -135,7 +140,7 @@ fun ClipListScreen(
                 leadingContent = {
                     Column {
                         Text(
-                            text = "Est. ~${state.estimatedTotalSizeMb} MB • ${if (hasEnoughSpace) "OK" else "Low"}",
+                            text = "Est. ~${state.estimatedTotalSizeMb} MB • ${state.resolution.label} • ${if (hasEnoughSpace) "OK" else "Low"}",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (hasEnoughSpace) FunkyColors.TextPrimary else FunkyColors.Error,
@@ -159,7 +164,6 @@ fun ClipListScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Video Timeline Heatmap Card
             item {
                 HeatmapTimelineCard(
                     heatmap = meta.heatmap,
@@ -168,7 +172,6 @@ fun ClipListScreen(
                 )
             }
 
-            // Capacity Warning Banner
             if (state.capacityWarning != null) {
                 item {
                     Surface(
@@ -199,7 +202,6 @@ fun ClipListScreen(
                 }
             }
 
-            // Action Toolbar
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -245,12 +247,12 @@ fun ClipListScreen(
                 }
             }
 
-            // Clip Cards
             items(state.clips, key = { it.id }) { clip ->
                 val errorText = state.clipErrors[clip.id]
                 ClipDraftCard(
                     clip = clip,
                     videoDurationSeconds = meta.durationSeconds,
+                    isVerticalCrop = state.aspectRatio.isVerticalCrop,
                     errorText = errorText,
                     onPreview = { onPreviewMoment(meta.canonicalUrl, clip.startSeconds) },
                     onDelete = { onDeleteClip(clip.id) },
@@ -263,6 +265,12 @@ fun ClipListScreen(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val newEnd = (clip.endSeconds + delta).coerceIn(0L, meta.durationSeconds)
                         onUpdateClipRange(clip.id, clip.startSeconds, newEnd)
+                    },
+                    onScrubRange = { newStart, newEnd ->
+                        onUpdateClipRange(clip.id, newStart, newEnd)
+                    },
+                    onCropPanChanged = { pos ->
+                        onUpdateClipCropPosition(clip.id, pos)
                     },
                     onEditStart = {
                         editingClipId = clip.id
@@ -396,7 +404,6 @@ private fun HeatmapTimelineCard(
             ) {
                 val safeDuration = durationSeconds.coerceAtLeast(1L).toFloat()
 
-                // Draw cyan replay area chart if available
                 if (heatmap.isNotEmpty()) {
                     val linePath = Path()
                     val fillPath = Path()
@@ -433,7 +440,6 @@ private fun HeatmapTimelineCard(
                     )
                 }
 
-                // Draw selected clips as Ember vertical highlight blocks
                 clips.forEach { clip ->
                     val startX = (clip.startSeconds.toFloat() / safeDuration).coerceIn(0f, 1f) * size.width
                     val endX = (clip.endSeconds.toFloat() / safeDuration).coerceIn(0f, 1f) * size.width
@@ -459,14 +465,19 @@ private fun HeatmapTimelineCard(
 private fun ClipDraftCard(
     clip: ClipDraft,
     videoDurationSeconds: Long,
+    isVerticalCrop: Boolean,
     errorText: String?,
     onPreview: () -> Unit,
     onDelete: () -> Unit,
     onAdjustStart: (Long) -> Unit,
     onAdjustEnd: (Long) -> Unit,
+    onScrubRange: (Long, Long) -> Unit,
+    onCropPanChanged: (Float) -> Unit,
     onEditStart: () -> Unit,
     onEditEnd: () -> Unit
 ) {
+    var showFineTrim by remember(clip.id) { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = FunkyColors.Surface,
@@ -500,6 +511,16 @@ private fun ClipDraftCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
+                        onClick = { showFineTrim = !showFineTrim },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Fine trim & crop",
+                            tint = if (showFineTrim) FunkyColors.Ember else FunkyColors.TextSecondary
+                        )
+                    }
+                    IconButton(
                         onClick = onPreview,
                         modifier = Modifier.size(40.dp)
                     ) {
@@ -522,7 +543,6 @@ private fun ClipDraftCard(
                 }
             }
 
-            // Start & End compact controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -545,6 +565,62 @@ private fun ClipDraftCard(
                     onClick = onEditEnd
                 )
                 MiniStepper(text = "+5s", onClick = { onAdjustEnd(5L) })
+            }
+
+            if (showFineTrim) {
+                val maxDur = videoDurationSeconds.coerceAtLeast(1L).toFloat()
+                val curStart = clip.startSeconds.toFloat().coerceIn(0f, maxDur)
+                val curEnd = clip.endSeconds.toFloat().coerceIn(curStart, maxDur)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Timeline scrubber (${TimeUtils.formatTimestamp(clip.startSeconds)} → ${TimeUtils.formatTimestamp(clip.endSeconds)})",
+                        fontSize = 11.sp,
+                        color = FunkyColors.TextSecondary,
+                        style = TabularStyle
+                    )
+                    RangeSlider(
+                        value = curStart..curEnd,
+                        onValueChange = { range ->
+                            val s = range.start.roundToLong().coerceIn(0L, videoDurationSeconds)
+                            val e = range.endInclusive.roundToLong().coerceIn(s, videoDurationSeconds)
+                            onScrubRange(s, e)
+                        },
+                        valueRange = 0f..maxDur,
+                        colors = SliderDefaults.colors(
+                            thumbColor = FunkyColors.Ember,
+                            activeTrackColor = FunkyColors.Ember,
+                            inactiveTrackColor = FunkyColors.SurfaceVariant
+                        )
+                    )
+                    if (isVerticalCrop) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("9:16 pan", fontSize = 11.sp, color = FunkyColors.TextSecondary)
+                            Text(
+                                text = when {
+                                    clip.cropPosition < 0.35f -> "Left"
+                                    clip.cropPosition > 0.65f -> "Right"
+                                    else -> "Center"
+                                },
+                                fontSize = 11.sp,
+                                color = FunkyColors.Ember,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Slider(
+                            value = clip.cropPosition,
+                            onValueChange = onCropPanChanged,
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = FunkyColors.Cyan,
+                                activeTrackColor = FunkyColors.Cyan,
+                                inactiveTrackColor = FunkyColors.SurfaceVariant
+                            )
+                        )
+                    }
+                }
             }
 
             if (errorText != null) {
