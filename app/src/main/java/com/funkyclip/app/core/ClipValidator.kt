@@ -145,6 +145,6 @@ object ClipValidator {
         val startTag = TimeUtils.formatTimestamp(startSeconds).replace(':', '-')
         val endTag = TimeUtils.formatTimestamp(endSeconds).replace(':', '-')
         val ratioTag = if (isVerticalCrop) "9x16" else "16x9"
-        return "FunkyClip_${clipNumber}_${cleanTitle}_${startTag}_to_${endTag}_${ratioTag}_${resolutionLabel}.mp4"
+        return "FunkyClip_${clipNumber}_${cleanTitle}_${startTag}_to_${endTag}_${ratioTag}.mp4"
     }
 }
