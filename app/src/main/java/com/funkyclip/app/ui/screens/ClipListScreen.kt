@@ -95,6 +95,7 @@ fun ClipListScreen(
     val estBytes = state.estimatedTotalSizeMb * 1024L * 1024L
     val hasEnoughSpace = state.freeStorageBytes == 0L ||
         state.freeStorageBytes >= (estBytes + StorageHelper.MIN_REQUIRED_BUFFER_BYTES)
+    val activeTimelinePoints = if (meta.heatmap.isNotEmpty()) meta.heatmap else state.audioEnergyPoints
 
     Scaffold(
         containerColor = FunkyColors.Background,
@@ -166,7 +167,8 @@ fun ClipListScreen(
         ) {
             item {
                 HeatmapTimelineCard(
-                    heatmap = meta.heatmap,
+                    title = state.timelineLabel,
+                    heatmap = activeTimelinePoints,
                     clips = state.clips,
                     durationSeconds = meta.durationSeconds
                 )
@@ -242,7 +244,7 @@ fun ClipListScreen(
                     Text(
                         text = state.listNotice,
                         fontSize = 12.sp,
-                        color = FunkyColors.Warning
+                        color = FunkyColors.Cyan
                     )
                 }
             }
@@ -364,6 +366,7 @@ fun ClipListScreen(
 
 @Composable
 private fun HeatmapTimelineCard(
+    title: String,
     heatmap: List<ReplayRanker.HeatmapPoint>,
     clips: List<ClipDraft>,
     durationSeconds: Long
@@ -383,7 +386,7 @@ private fun HeatmapTimelineCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (heatmap.isNotEmpty()) "Most Replayed Timeline" else "Clip Timeline",
+                    text = title,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = FunkyColors.TextPrimary
@@ -501,8 +504,12 @@ private fun ClipDraftCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StatusPill(text = "#${clip.number}", accentColor = FunkyColors.Ember)
-                    if (clip.isPeakReplay) {
+                    if (clip.viralScore != null) {
+                        StatusPill(text = "AI ${clip.viralScore}", accentColor = FunkyColors.Cyan)
+                    } else if (clip.isPeakReplay) {
                         StatusPill(text = "Peak Replay", accentColor = FunkyColors.Cyan)
+                    } else if (clip.isAudioEnergyPeak) {
+                        StatusPill(text = "Energy Peak", accentColor = FunkyColors.Cyan)
                     }
                     StatusPill(
                         text = "${clip.durationSeconds}s",
@@ -541,6 +548,14 @@ private fun ClipDraftCard(
                         )
                     }
                 }
+            }
+
+            if (!clip.viralReason.isNullOrBlank()) {
+                Text(
+                    text = "Hook: ${clip.viralReason}",
+                    fontSize = 12.sp,
+                    color = FunkyColors.Cyan
+                )
             }
 
             Row(

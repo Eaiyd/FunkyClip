@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -78,6 +79,8 @@ fun ClipSettingsScreen(
     onDownloadModeChanged: (DownloadMode) -> Unit,
     onDefaultCropPositionChanged: (Float) -> Unit,
     onIncludeCaptionsChanged: (Boolean) -> Unit,
+    onUseAudioEnergyFallbackChanged: (Boolean) -> Unit,
+    onUseAiViralScoringChanged: (Boolean) -> Unit,
     onGenerateClipList: () -> Unit
 ) {
     val meta = state.videoMetadata ?: return
@@ -121,8 +124,13 @@ fun ClipSettingsScreen(
         },
         bottomBar = {
             StickyPillCtaBar(
-                ctaText = if (meta.hasReplayData) "Generate Clip List" else "Continue to Manual Times",
-                enabled = state.requestedClipCount > 0,
+                ctaText = when {
+                    state.isAnalyzingClips -> "Analyzing Video..."
+                    meta.hasReplayData || state.useAudioEnergyFallback || state.activeAiProviderCount > 0 ->
+                        "Generate Viral Clip List"
+                    else -> "Continue to Manual Times"
+                },
+                enabled = state.requestedClipCount > 0 && !state.isAnalyzingClips,
                 onClick = onGenerateClipList
             )
         }
@@ -135,6 +143,32 @@ fun ClipSettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (state.isAnalyzingClips) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = FunkyColors.Cyan.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, FunkyColors.Cyan.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = state.analysisStatusMessage ?: "Analyzing video...",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FunkyColors.Cyan
+                        )
+                        LinearProgressIndicator(
+                            color = FunkyColors.Cyan,
+                            trackColor = FunkyColors.SurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
             // Top Summary Strip
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -296,7 +330,84 @@ fun ClipSettingsScreen(
                 }
             }
 
-            // Card 3: Aspect Ratio & Horizontal Crop Framing
+            // Card 3: Viral Detection (v1.2.0)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = FunkyColors.Surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Viral clip detection (v1.2)",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FunkyColors.TextPrimary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Audio energy fallback",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FunkyColors.TextPrimary
+                            )
+                            Text(
+                                text = "Uses local FFmpeg loudness peaks when YouTube has no heatmap (0 tokens)",
+                                fontSize = 12.sp,
+                                color = FunkyColors.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = state.useAudioEnergyFallback,
+                            onCheckedChange = onUseAudioEnergyFallbackChanged,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = FunkyColors.Ember
+                            )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "AI viral scoring",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FunkyColors.TextPrimary
+                            )
+                            Text(
+                                text = if (state.activeAiProviderCount > 0) {
+                                    "${state.activeAiProviderCount} provider(s) active • low-token candidate scoring"
+                                } else {
+                                    "Add DeepSeek / custom API key in Settings to enable"
+                                },
+                                fontSize = 12.sp,
+                                color = if (state.activeAiProviderCount > 0) FunkyColors.Cyan else FunkyColors.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = state.useAiViralScoring,
+                            onCheckedChange = onUseAiViralScoringChanged,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = FunkyColors.Cyan
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Card 4: Aspect Ratio & Horizontal Crop Framing
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
@@ -374,7 +485,7 @@ fun ClipSettingsScreen(
                 }
             }
 
-            // Card 4: Speed, Resolution & Captions
+            // Card 5: Speed, Resolution & Captions
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,

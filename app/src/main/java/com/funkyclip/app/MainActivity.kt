@@ -84,6 +84,8 @@ class MainActivity : ComponentActivity() {
                             onDownloadModeChanged = vm::onDownloadModeChanged,
                             onDefaultCropPositionChanged = vm::onDefaultCropPositionChanged,
                             onIncludeCaptionsChanged = vm::onIncludeCaptionsChanged,
+                            onUseAudioEnergyFallbackChanged = vm::onUseAudioEnergyFallbackChanged,
+                            onUseAiViralScoringChanged = vm::onUseAiViralScoringChanged,
                             onGenerateClipList = vm::generateClipList
                         )
 
@@ -130,7 +132,11 @@ class MainActivity : ComponentActivity() {
                             onUpdateYtDlp = vm::updateYtDlp,
                             onRepairYtDlp = vm::repairYtDlp,
                             onCleanTempFiles = vm::cleanTempFiles,
-                            onClearErrorLog = vm::clearErrorLog
+                            onClearErrorLog = vm::clearErrorLog,
+                            onFetchModels = vm::fetchModelsForProvider,
+                            onSaveAiProvider = vm::saveAiProvider,
+                            onDeleteAiProvider = vm::deleteAiProvider,
+                            onToggleAiProvider = vm::toggleAiProvider
                         )
                     }
                 }

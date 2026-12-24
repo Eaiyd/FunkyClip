@@ -2,7 +2,8 @@ package com.funkyclip.app.core
 
 /**
  * Parses and trims SRT subtitle files to a specific clip time window so burned-in
- * captions align cleanly starting at 00:00:00,000.
+ * captions align cleanly starting at 00:00:00,000, and extracts compact text snippets
+ * for low-token AI viral scoring.
  */
 object SrtHelper {
 
@@ -50,6 +51,43 @@ object SrtHelper {
                 .append("\n\n")
         }
         return out.toString()
+    }
+
+    /**
+     * Returns deduplicated, compact plain text spoken between [startSeconds, endSeconds]
+     * to minimize LLM token usage during viral scoring.
+     */
+    fun extractWindowText(rawSrt: String, startSeconds: Long, endSeconds: Long): String {
+        val startMs = startSeconds * 1000L
+        val endMs = endSeconds * 1000L
+        if (endMs <= startMs || rawSrt.isBlank()) return ""
+
+        val blocks = rawSrt.replace("\r\n", "\n").replace("\r", "\n").split(Regex("\n\n+"))
+        val phrases = mutableListOf<String>()
+        var lastLine = ""
+
+        for (block in blocks) {
+            val lines = block.trim().lines().filter { it.isNotBlank() }
+            if (lines.size < 2) continue
+            val timeLineIdx = lines.indexOfFirst { timeRegex.containsMatchIn(it) }
+            if (timeLineIdx < 0) continue
+
+            val match = timeRegex.find(lines[timeLineIdx]) ?: continue
+            val g = match.groupValues
+            val cueStart = toMs(g[1], g[2], g[3], g[4])
+            val cueEnd = toMs(g[5], g[6], g[7], g[8])
+            if (cueEnd <= startMs || cueStart >= endMs) continue
+
+            val text = lines.drop(timeLineIdx + 1)
+                .joinToString(" ")
+                .replace(Regex("<[^>]+>"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (text.isBlank() || text == lastLine) continue
+            phrases.add(text)
+            lastLine = text
+        }
+        return phrases.joinToString(" ")
     }
 
     private fun toMs(h: String, m: String, s: String, ms: String): Long {

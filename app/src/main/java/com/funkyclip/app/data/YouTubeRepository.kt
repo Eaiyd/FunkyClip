@@ -1,6 +1,7 @@
 package com.funkyclip.app.data
 
 import android.content.Context
+import com.funkyclip.app.core.AudioEnergyAnalyzer
 import com.funkyclip.app.core.ClipValidator
 import com.funkyclip.app.core.ErrorClassifier
 import com.funkyclip.app.core.ErrorLogStore
@@ -23,13 +24,13 @@ import java.io.IOException
 import java.util.Locale
 
 /**
- * FunkyClip v1.1.0 on-device yt-dlp + FFmpeg engine:
+ * FunkyClip v1.2.0 on-device yt-dlp + FFmpeg engine:
  * - Self-healing EOFError / zipimport auto-repair
  * - Fast yt-dlp flags (--concurrent-fragments 4, --http-chunk-size 10M)
  * - Smart download strategy: stream URL caching OR download-once-slice-locally
+ * - FFmpeg audio-energy fallback when YouTube Most Replayed heatmap is missing
+ * - Cached SRT auto-caption fetch for both burned-in subtitles & low-token AI viral scoring
  * - FFmpeg stream copy (-c copy) for 16:9 cuts & h264_mediacodec hardware crop for 9:16
- * - Dynamic horizontal crop framing + optional burned-in SRT auto-captions
- * - Live MB/s speed & ETA parsing
  */
 object YouTubeRepository {
 
@@ -279,6 +280,100 @@ object YouTubeRepository {
         }
     }
 
+    /**
+     * Fetches cached YouTube SRT captions text (if available) for low-token AI viral scoring.
+     */
+    suspend fun fetchCaptionsRaw(context: Context, metadata: VideoMetadata): String? =
+        withContext(Dispatchers.IO) {
+            val initRes = ensureInitialized(context)
+            if (initRes.isFailure) return@withContext null
+            val file = ensureSubtitlesCached(context, metadata) { _, _, _, _ -> } ?: return@withContext null
+            try {
+                file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /**
+     * Downloads a lightweight audio-only stream and computes per-second RMS loudness energy
+     * locally using FFmpeg (0 API tokens). Used as a fallback when YouTube provides no heatmap.
+     */
+    suspend fun analyzeAudioEnergyFallback(
+        context: Context,
+        metadata: VideoMetadata
+    ): Result<List<ReplayRanker.HeatmapPoint>> = withContext(Dispatchers.IO) {
+        val initRes = ensureInitialized(context)
+        if (initRes.isFailure) {
+            return@withContext Result.failure(initRes.exceptionOrNull() ?: IllegalStateException("Init failed"))
+        }
+        val audioDir = File(StorageHelper.getTempDir(context), "energy_${metadata.videoId}").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val outTemplate = File(audioDir, "audio.%(ext)s").absolutePath
+            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-part")
+                addOption("--no-check-certificates")
+                addOption("--concurrent-fragments", "4")
+                addOption("--extractor-args", "youtube:skip=translated_subs")
+                addOption("--socket-timeout", "15")
+                addOption("-f", "worstaudio[ext=m4a]/worstaudio/ba[abr<=64]/ba")
+                addOption("-o", outTemplate)
+            }
+            YoutubeDL.getInstance().execute(request)
+            val audioFile = audioDir.listFiles()
+                ?.firstOrNull { it.isFile && it.length() > 0L }
+                ?: return@withContext Result.failure(IOException("No audio stream downloaded for energy analysis."))
+
+            val ffmpegBinary = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+            if (!ffmpegBinary.exists()) {
+                return@withContext Result.failure(IOException("Bundled FFmpeg binary not found."))
+            }
+
+            val cmd = listOf(
+                ffmpegBinary.absolutePath,
+                "-hide_banner",
+                "-nostats",
+                "-i", audioFile.absolutePath,
+                "-vn",
+                "-af", "aresample=8000,asetnsamples=n=8000:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-",
+                "-f", "null",
+                "-"
+            )
+            val libPaths = listOf(
+                context.applicationInfo.nativeLibraryDir,
+                File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath,
+                File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath
+            ).filter { File(it).exists() }
+
+            val pb = ProcessBuilder(cmd).apply {
+                redirectErrorStream(true)
+                val env = environment()
+                val existingLd = env["LD_LIBRARY_PATH"].orEmpty()
+                env["LD_LIBRARY_PATH"] = (libPaths + listOfNotNull(existingLd.takeIf { it.isNotBlank() }))
+                    .joinToString(":")
+            }
+            val process = pb.start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+
+            val points = AudioEnergyAnalyzer.parseRmsMetadata(output, metadata.durationSeconds)
+            if (points.isEmpty()) {
+                Result.failure(IOException("Audio energy analysis returned no loudness samples."))
+            } else {
+                Result.success(points)
+            }
+        } catch (e: Exception) {
+            ErrorLogStore.append(context, "AUDIO_ENERGY", e.message.orEmpty())
+            Result.failure(e)
+        } finally {
+            audioDir.deleteRecursively()
+        }
+    }
+
     private fun parseHeatmap(json: JSONObject): List<ReplayRanker.HeatmapPoint> {
         val arr = json.optJSONArray("heatmap") ?: return emptyList()
         val points = mutableListOf<ReplayRanker.HeatmapPoint>()
@@ -515,7 +610,6 @@ object YouTubeRepository {
                     if (cutRes.isFailure) throw cutRes.exceptionOrNull() ?: IOException("Local cut failed.")
                     localCut
                 } else {
-                    // STREAM_CACHE: try direct cached URLs with FFmpeg fast seek & stream copy first
                     onProgress(5, null, null, "Resolving cached stream link...")
                     val cachedUrls = resolveDirectStreams(context, metadata, item.resolution)
                     val fastCutFile = File(clipTempDir, "stream_cut.mp4")
@@ -535,7 +629,6 @@ object YouTubeRepository {
                     if (usedFastStream) {
                         fastCutFile
                     } else {
-                        // Reliable fallback: yt-dlp with faster multi-fragment flags
                         val rawTemplate = File(clipTempDir, "raw_segment.%(ext)s").absolutePath
                         val sectionArg = TimeUtils.toDownloadSectionArg(item.startSeconds, item.endSeconds)
                         val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
@@ -602,7 +695,6 @@ object YouTubeRepository {
                     if (procRes.isSuccess) {
                         processedFile
                     } else if (!isCrop && trimmedSrtFile != null) {
-                        // Gracefully ship the clean clip without captions if libass isn't compiled in
                         ErrorLogStore.append(context, "CAPTIONS_SKIPPED", procRes.exceptionOrNull()?.message.orEmpty())
                         rawFile
                     } else {
@@ -718,7 +810,6 @@ object YouTubeRepository {
         }
         val vf = filters.joinToString(",")
 
-        // Try Android hardware encoder (h264_mediacodec) first for much faster phone exports
         val hwCmd = listOf(
             "-y",
             "-i", inputFile.absolutePath,
@@ -732,7 +823,6 @@ object YouTubeRepository {
         val hwResult = runFfmpeg(context, hwCmd, outputFile, "Hardware encode")
         if (hwResult.isSuccess) return hwResult
 
-        // Fallback to software ultrafast x264
         val swCmd = listOf(
             "-y",
             "-i", inputFile.absolutePath,
