@@ -43,7 +43,12 @@ data class ClipDraft(
     val cropPosition: Float = 0.5f,
     val viralScore: Int? = null,
     val viralReason: String? = null,
-    val isAudioEnergyPeak: Boolean = false
+    val isAudioEnergyPeak: Boolean = false,
+    val isCommentPeak: Boolean = false,
+    val hookTitle: String? = null,
+    val hookScore: Int? = null,
+    val emotionScore: Int? = null,
+    val clarityScore: Int? = null
 ) {
     val durationSeconds: Long get() = (endSeconds - startSeconds).coerceAtLeast(0L)
 }

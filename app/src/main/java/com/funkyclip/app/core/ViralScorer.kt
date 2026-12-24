@@ -7,11 +7,14 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 
 /**
- * Low-token OpenAI-compatible AI viral scorer.
- * Works with DeepSeek, Groq, OpenRouter, Gemini OpenAI endpoint, or any custom base URL + API key.
- * Supports automatic model discovery (/models) and multi-provider failover.
+ * Low-token OpenAI-compatible AI viral scorer supporting:
+ * - Candidate-window scoring OR full-transcript compact scan (catches quiet viral gems)
+ * - Viral Style Presets + editable user prompt template
+ * - Hook Title + Hook / Emotion / Clarity sub-scores
+ * - Automatic model discovery (/models) and multi-provider failover
  */
 object ViralScorer {
 
@@ -27,13 +30,18 @@ object ViralScorer {
         val startSeconds: Long,
         val endSeconds: Long,
         val viralScore: Int,
-        val reason: String
+        val reason: String,
+        val hookTitle: String = "",
+        val hookScore: Int? = null,
+        val emotionScore: Int? = null,
+        val clarityScore: Int? = null
     )
 
     data class ScoringResult(
         val clips: List<ScoredClip>,
         val providerUsed: String,
-        val modelUsed: String
+        val modelUsed: String,
+        val usedFullTranscript: Boolean = false
     )
 
     private val modelIdRegex = Regex("\"id\"\\s*:\\s*\"([^\"]+)\"")
@@ -41,12 +49,12 @@ object ViralScorer {
     private val startNumRegex = Regex("\"start\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)")
     private val endNumRegex = Regex("\"end\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)")
     private val scoreNumRegex = Regex("\"viral_score\"\\s*:\\s*([0-9]+)")
+    private val hookScoreRegex = Regex("\"hook_score\"\\s*:\\s*([0-9]+)")
+    private val emotionScoreRegex = Regex("\"emotion_score\"\\s*:\\s*([0-9]+)")
+    private val clarityScoreRegex = Regex("\"clarity_score\"\\s*:\\s*([0-9]+)")
     private val reasonStrRegex = Regex("\"reason\"\\s*:\\s*\"([^\"]*)\"")
+    private val hookTitleRegex = Regex("\"hook_title\"\\s*:\\s*\"([^\"]*)\"")
 
-    /**
-     * Normalizes a user-entered base URL so `/models` and `/chat/completions` work
-     * whether the user enters `https://api.deepseek.com` or `https://api.deepseek.com/v1`.
-     */
     fun normalizeBaseUrl(rawUrl: String): String {
         val cleaned = rawUrl.trim().trimEnd('/')
         if (cleaned.isEmpty()) return ""
@@ -65,9 +73,6 @@ object ViralScorer {
         }
     }
 
-    /**
-     * Pure-JVM parser for OpenAI-compatible `/models` responses (avoids Android org.json stub issues in unit tests).
-     */
     fun parseModelsResponse(jsonBody: String): List<String> {
         return modelIdRegex.findAll(jsonBody)
             .map { it.groupValues[1].trim() }
@@ -115,22 +120,34 @@ object ViralScorer {
         }
     }
 
+    private fun renderHeader(
+        template: String,
+        style: ViralStylePreset,
+        requestedCount: Int,
+        targetLengthSeconds: Long
+    ): String {
+        return template
+            .replace("{{COUNT}}", requestedCount.toString())
+            .replace("{{LENGTH}}", targetLengthSeconds.toString())
+            .replace("{{STYLE}}", style.instruction)
+    }
+
     fun buildCompactPrompt(
         videoTitle: String,
         videoDurationSeconds: Long,
         candidates: List<CandidateWindow>,
         targetLengthSeconds: Long,
-        requestedCount: Int
+        requestedCount: Int,
+        style: ViralStylePreset = ViralStylePreset.BALANCED,
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("Pick the top $requestedCount most viral short-form clips from these candidate windows.")
-        sb.appendLine("Video: \"${videoTitle.take(80)}\" (${videoDurationSeconds}s). Target length: ~${targetLengthSeconds}s.")
-        sb.appendLine("Score for strong hook, curiosity, humor, debate, or standalone takeaway.")
-        sb.appendLine("Return ONLY a JSON array (no markdown): [{\"start\":int,\"end\":int,\"viral_score\":0-100,\"reason\":\"<=8 words\"}]")
+        sb.appendLine(renderHeader(customTemplate, style, requestedCount, targetLengthSeconds))
+        sb.appendLine("Video: \"${videoTitle.take(80)}\" (${videoDurationSeconds}s).")
         sb.appendLine("Candidates:")
         candidates.forEach { c ->
             val snippet = c.transcriptSnippet.take(260).replace('\n', ' ').trim()
-            val sig = String.format(java.util.Locale.US, "%.2f", c.signalScore)
+            val sig = String.format(Locale.US, "%.2f", c.signalScore)
             sb.appendLine(
                 "#${c.index} [${c.startSeconds}-${c.endSeconds}s] sig=$sig" +
                     if (snippet.isNotBlank()) " text: $snippet" else " (no captions)"
@@ -139,9 +156,27 @@ object ViralScorer {
         return sb.toString().trim()
     }
 
-    /**
-     * Pure-JVM parser for LLM viral scoring JSON arrays (supports markdown fences).
-     */
+    fun buildFullTranscriptPrompt(
+        videoTitle: String,
+        videoDurationSeconds: Long,
+        compactTranscript: String,
+        signalHints: String,
+        targetLengthSeconds: Long,
+        requestedCount: Int,
+        style: ViralStylePreset = ViralStylePreset.BALANCED,
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+    ): String {
+        val sb = StringBuilder()
+        sb.appendLine(renderHeader(customTemplate, style, requestedCount, targetLengthSeconds))
+        sb.appendLine("Video: \"${videoTitle.take(80)}\" (${videoDurationSeconds}s).")
+        if (signalHints.isNotBlank()) {
+            sb.appendLine("Signal peaks (heatmap/comments/energy): $signalHints")
+        }
+        sb.appendLine("Compact transcript:")
+        sb.appendLine(compactTranscript)
+        return sb.toString().trim()
+    }
+
     fun parseViralScoreJson(
         rawContent: String,
         videoDurationSeconds: Long
@@ -167,9 +202,24 @@ object ViralScorer {
             }
             if (e - s < ClipValidator.MIN_CLIP_SECONDS) continue
             val score = (scoreNumRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull() ?: 70).coerceIn(0, 100)
+            val hScore = hookScoreRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
+            val eScore = emotionScoreRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
+            val cScore = clarityScoreRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
+            val hookTitle = hookTitleRegex.find(obj)?.groupValues?.get(1)?.trim()?.take(80).orEmpty()
             val reason = reasonStrRegex.find(obj)?.groupValues?.get(1)?.trim()?.take(80)
                 ?.ifBlank { "Strong hook" } ?: "Strong hook"
-            out.add(ScoredClip(s, e, score, reason))
+            out.add(
+                ScoredClip(
+                    startSeconds = s,
+                    endSeconds = e,
+                    viralScore = score,
+                    reason = reason,
+                    hookTitle = hookTitle,
+                    hookScore = hScore,
+                    emotionScore = eScore,
+                    clarityScore = cScore
+                )
+            )
         }
         return out.sortedByDescending { it.viralScore }
     }
@@ -180,23 +230,56 @@ object ViralScorer {
         videoDurationSeconds: Long,
         candidates: List<CandidateWindow>,
         targetLengthSeconds: Long,
-        requestedCount: Int
-    ): Result<ScoringResult> = withContext(Dispatchers.IO) {
-        val active = providers.filter { it.enabled && it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
-        if (active.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("No enabled AI providers configured."))
-        }
-        if (candidates.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("No candidate windows to score."))
-        }
-
+        requestedCount: Int,
+        style: ViralStylePreset = ViralStylePreset.BALANCED,
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+    ): Result<ScoringResult> {
         val prompt = buildCompactPrompt(
             videoTitle = videoTitle,
             videoDurationSeconds = videoDurationSeconds,
             candidates = candidates,
             targetLengthSeconds = targetLengthSeconds,
-            requestedCount = requestedCount
+            requestedCount = requestedCount,
+            style = style,
+            customTemplate = customTemplate
         )
+        return executePromptWithFailover(providers, prompt, videoDurationSeconds, usedFullTranscript = false)
+    }
+
+    suspend fun scoreFullTranscriptWithFailover(
+        providers: List<AiProviderConfig>,
+        videoTitle: String,
+        videoDurationSeconds: Long,
+        compactTranscript: String,
+        signalHints: String,
+        targetLengthSeconds: Long,
+        requestedCount: Int,
+        style: ViralStylePreset = ViralStylePreset.BALANCED,
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+    ): Result<ScoringResult> {
+        val prompt = buildFullTranscriptPrompt(
+            videoTitle = videoTitle,
+            videoDurationSeconds = videoDurationSeconds,
+            compactTranscript = compactTranscript,
+            signalHints = signalHints,
+            targetLengthSeconds = targetLengthSeconds,
+            requestedCount = requestedCount,
+            style = style,
+            customTemplate = customTemplate
+        )
+        return executePromptWithFailover(providers, prompt, videoDurationSeconds, usedFullTranscript = true)
+    }
+
+    private suspend fun executePromptWithFailover(
+        providers: List<AiProviderConfig>,
+        prompt: String,
+        videoDurationSeconds: Long,
+        usedFullTranscript: Boolean
+    ): Result<ScoringResult> = withContext(Dispatchers.IO) {
+        val active = providers.filter { it.enabled && it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
+        if (active.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No enabled AI providers configured."))
+        }
 
         var lastError: Exception? = null
         for (provider in active) {
@@ -212,8 +295,8 @@ object ViralScorer {
             try {
                 val payload = JSONObject().apply {
                     put("model", modelToUse)
-                    put("temperature", 0.2)
-                    put("max_tokens", 500)
+                    put("temperature", 0.25)
+                    put("max_tokens", 750)
                     put(
                         "messages",
                         JSONArray().apply {
@@ -237,7 +320,7 @@ object ViralScorer {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 15000
-                    readTimeout = 30000
+                    readTimeout = 35000
                     setRequestProperty("Authorization", "Bearer ${provider.apiKey.trim()}")
                     setRequestProperty("Content-Type", "application/json")
                 }
@@ -264,7 +347,8 @@ object ViralScorer {
                     ScoringResult(
                         clips = clips,
                         providerUsed = provider.name,
-                        modelUsed = modelToUse
+                        modelUsed = modelToUse,
+                        usedFullTranscript = usedFullTranscript
                     )
                 )
             } catch (e: Exception) {

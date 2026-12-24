@@ -24,7 +24,7 @@ import java.io.IOException
 import java.util.Locale
 
 /**
- * FunkyClip v1.2.0 on-device yt-dlp + FFmpeg engine:
+ * FunkyClip v1.3.0 on-device yt-dlp + FFmpeg engine:
  * - Self-healing EOFError / zipimport auto-repair
  * - Fast yt-dlp flags (--concurrent-fragments 4, --http-chunk-size 10M)
  * - Smart download strategy: stream URL caching OR download-once-slice-locally
@@ -885,6 +885,50 @@ object YouTubeRepository {
         } catch (e: Exception) {
             activeFfmpegProcess = null
             Result.failure(e)
+        }
+    }
+
+
+    /**
+     * Pulls top YouTube comments (0 AI tokens) and mines viewer-mentioned timestamps
+     * (e.g. "4:12", "12:30") weighted by likes. Gracefully returns empty if comments are blocked.
+     */
+    suspend fun fetchCommentMoments(
+        context: Context,
+        metadata: VideoMetadata
+    ): List<com.funkyclip.app.core.CommentTimestampMiner.MinedMoment> = withContext(Dispatchers.IO) {
+        val initRes = ensureInitialized(context)
+        if (initRes.isFailure) return@withContext emptyList()
+        try {
+            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--no-check-formats")
+                addOption("--skip-download")
+                addOption("--dump-single-json")
+                addOption("--write-comments")
+                addOption("--extractor-args", "youtube:comment_sort=top;max_comments=50,50,0,0")
+                addOption("--socket-timeout", "18")
+            }
+            val response = YoutubeDL.getInstance().execute(request)
+            val rawOut = response.out.orEmpty().trim()
+            val jsonStart = rawOut.indexOf('{')
+            if (jsonStart < 0) return@withContext emptyList()
+            val json = JSONObject(rawOut.substring(jsonStart))
+            val commentsArr = json.optJSONArray("comments") ?: return@withContext emptyList()
+            val entries = mutableListOf<com.funkyclip.app.core.CommentTimestampMiner.CommentEntry>()
+            for (i in 0 until commentsArr.length()) {
+                val obj = commentsArr.optJSONObject(i) ?: continue
+                val text = obj.optString("text")
+                val likes = obj.optLong("like_count", 0L)
+                if (text.isNotBlank()) {
+                    entries.add(com.funkyclip.app.core.CommentTimestampMiner.CommentEntry(text, likes))
+                }
+            }
+            com.funkyclip.app.core.CommentTimestampMiner.mineMoments(entries, metadata.durationSeconds)
+        } catch (e: Exception) {
+            ErrorLogStore.append(context, "COMMENT_MINE", "Skipping comments: ${e.message}")
+            emptyList()
         }
     }
 

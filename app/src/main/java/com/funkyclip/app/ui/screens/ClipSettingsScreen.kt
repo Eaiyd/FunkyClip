@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.funkyclip.app.core.TimeUtils
+import com.funkyclip.app.core.ViralStylePreset
 import com.funkyclip.app.data.AspectRatioOption
 import com.funkyclip.app.data.DownloadMode
 import com.funkyclip.app.data.ResolutionOption
@@ -80,7 +82,10 @@ fun ClipSettingsScreen(
     onDefaultCropPositionChanged: (Float) -> Unit,
     onIncludeCaptionsChanged: (Boolean) -> Unit,
     onUseAudioEnergyFallbackChanged: (Boolean) -> Unit,
+    onUseCommentMiningChanged: (Boolean) -> Unit,
+    onUseFullTranscriptScanChanged: (Boolean) -> Unit,
     onUseAiViralScoringChanged: (Boolean) -> Unit,
+    onViralStyleChanged: (ViralStylePreset) -> Unit,
     onGenerateClipList: () -> Unit
 ) {
     val meta = state.videoMetadata ?: return
@@ -126,7 +131,7 @@ fun ClipSettingsScreen(
             StickyPillCtaBar(
                 ctaText = when {
                     state.isAnalyzingClips -> "Analyzing Video..."
-                    meta.hasReplayData || state.useAudioEnergyFallback || state.activeAiProviderCount > 0 ->
+                    meta.hasReplayData || state.useAudioEnergyFallback || state.useCommentMining || state.activeAiProviderCount > 0 ->
                         "Generate Viral Clip List"
                     else -> "Continue to Manual Times"
                 },
@@ -218,23 +223,14 @@ fun ClipSettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "How many clips?",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
+                    Text("How many clips?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
                     OutlinedTextField(
                         value = state.clipCountInput,
                         onValueChange = onClipCountChanged,
                         singleLine = true,
                         placeholder = { Text("Enter any number (e.g. 5)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        textStyle = TabularStyle.copy(
-                            color = FunkyColors.TextPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
+                        textStyle = TabularStyle.copy(color = FunkyColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold),
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = FunkyColors.SurfaceVariant,
@@ -244,15 +240,11 @@ fun ClipSettingsScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(3, 5, 6, 7, 15).forEach { count ->
-                            val selected = state.requestedClipCount == count
                             PresetPill(
                                 text = count.toString(),
-                                selected = selected,
+                                selected = state.requestedClipCount == count,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -264,34 +256,20 @@ fun ClipSettingsScreen(
                 }
             }
 
-            // Card 2: Clip Length (15-90s)
+            // Card 2: Target length
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Target length per clip",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = FunkyColors.TextPrimary
-                        )
-                        Text(
-                            text = "${state.targetLengthSeconds}s",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = FunkyColors.Ember,
-                            style = TabularStyle
-                        )
+                        Text("Target length per clip", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                        Text("${state.targetLengthSeconds}s", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = FunkyColors.Ember, style = TabularStyle)
                     }
                     Slider(
                         value = state.targetLengthSeconds.toFloat(),
@@ -304,21 +282,13 @@ fun ClipSettingsScreen(
                         },
                         valueRange = 15f..90f,
                         steps = 14,
-                        colors = SliderDefaults.colors(
-                            thumbColor = FunkyColors.Ember,
-                            activeTrackColor = FunkyColors.Ember,
-                            inactiveTrackColor = FunkyColors.SurfaceVariant
-                        )
+                        colors = SliderDefaults.colors(thumbColor = FunkyColors.Ember, activeTrackColor = FunkyColors.Ember, inactiveTrackColor = FunkyColors.SurfaceVariant)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(15L, 30L, 45L, 60L, 90L).forEach { sec ->
-                            val selected = state.targetLengthSeconds == sec
                             PresetPill(
                                 text = "${sec}s",
-                                selected = selected,
+                                selected = state.targetLengthSeconds == sec,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -330,80 +300,69 @@ fun ClipSettingsScreen(
                 }
             }
 
-            // Card 3: Viral Detection (v1.2.0)
+            // Card 3: Viral Detection (v1.3)
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = FunkyColors.Surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Viral clip detection (v1.2)",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Viral clip detection (v1.3)", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Text("Viral style preset", fontSize = 13.sp, color = FunkyColors.TextSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ViralStylePreset.entries.forEach { preset ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (state.viralStyle == preset) FunkyColors.Cyan.copy(alpha = 0.25f) else FunkyColors.SurfaceVariant,
+                                border = BorderStroke(1.dp, if (state.viralStyle == preset) FunkyColors.Cyan else FunkyColors.Divider),
+                                modifier = Modifier.clickable { onViralStyleChanged(preset) }
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (state.viralStyle == preset) FunkyColors.Cyan else FunkyColors.TextPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    ToggleRow(
+                        title = "Comment timestamp mining",
+                        subtitle = "Boosts moments viewers mention in top comments (0 tokens)",
+                        checked = state.useCommentMining,
+                        accent = FunkyColors.Ember,
+                        onCheckedChange = onUseCommentMiningChanged
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "Audio energy fallback",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = FunkyColors.TextPrimary
-                            )
-                            Text(
-                                text = "Uses local FFmpeg loudness peaks when YouTube has no heatmap (0 tokens)",
-                                fontSize = 12.sp,
-                                color = FunkyColors.TextSecondary
-                            )
-                        }
-                        Switch(
-                            checked = state.useAudioEnergyFallback,
-                            onCheckedChange = onUseAudioEnergyFallbackChanged,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = FunkyColors.Ember
-                            )
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "AI viral scoring",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = FunkyColors.TextPrimary
-                            )
-                            Text(
-                                text = if (state.activeAiProviderCount > 0) {
-                                    "${state.activeAiProviderCount} provider(s) active • low-token candidate scoring"
-                                } else {
-                                    "Add DeepSeek / custom API key in Settings to enable"
-                                },
-                                fontSize = 12.sp,
-                                color = if (state.activeAiProviderCount > 0) FunkyColors.Cyan else FunkyColors.TextSecondary
-                            )
-                        }
-                        Switch(
-                            checked = state.useAiViralScoring,
-                            onCheckedChange = onUseAiViralScoringChanged,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = FunkyColors.Cyan
-                            )
-                        )
-                    }
+                    ToggleRow(
+                        title = "Audio energy fallback",
+                        subtitle = "Local FFmpeg loudness peaks when no heatmap exists (0 tokens)",
+                        checked = state.useAudioEnergyFallback,
+                        accent = FunkyColors.Ember,
+                        onCheckedChange = onUseAudioEnergyFallbackChanged
+                    )
+                    ToggleRow(
+                        title = "AI viral scoring",
+                        subtitle = if (state.activeAiProviderCount > 0) {
+                            "${state.activeAiProviderCount} provider(s) active • returns hook title & breakdown"
+                        } else {
+                            "Add DeepSeek / custom API key in Settings to enable"
+                        },
+                        checked = state.useAiViralScoring,
+                        accent = FunkyColors.Cyan,
+                        onCheckedChange = onUseAiViralScoringChanged
+                    )
+                    ToggleRow(
+                        title = "Full-transcript AI scan",
+                        subtitle = "Scans compact full SRT so quiet viral gems aren't missed",
+                        checked = state.useFullTranscriptScan,
+                        accent = FunkyColors.Cyan,
+                        onCheckedChange = onUseFullTranscriptScanChanged
+                    )
                 }
             }
 
@@ -413,20 +372,9 @@ fun ClipSettingsScreen(
                 color = FunkyColors.Surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Aspect ratio",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Aspect ratio", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         AspectRatioCard(
                             title = "Original 16:9",
                             subtitle = "Stream copy • Fastest",
@@ -434,10 +382,7 @@ fun ClipSettingsScreen(
                             cropPosition = state.defaultCropPosition,
                             selected = state.aspectRatio == AspectRatioOption.ORIGINAL_16_9,
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onAspectRatioChanged(AspectRatioOption.ORIGINAL_16_9)
-                            }
+                            onClick = { onAspectRatioChanged(AspectRatioOption.ORIGINAL_16_9) }
                         )
                         AspectRatioCard(
                             title = "Vertical 9:16",
@@ -446,18 +391,12 @@ fun ClipSettingsScreen(
                             cropPosition = state.defaultCropPosition,
                             selected = state.aspectRatio == AspectRatioOption.CROP_9_16,
                             modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onAspectRatioChanged(AspectRatioOption.CROP_9_16)
-                            }
+                            onClick = { onAspectRatioChanged(AspectRatioOption.CROP_9_16) }
                         )
                     }
                     if (state.aspectRatio == AspectRatioOption.CROP_9_16) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Crop framing", fontSize = 13.sp, color = FunkyColors.TextSecondary)
                                 Text(
                                     text = when {
@@ -474,11 +413,7 @@ fun ClipSettingsScreen(
                                 value = state.defaultCropPosition,
                                 onValueChange = onDefaultCropPositionChanged,
                                 valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = FunkyColors.Ember,
-                                    activeTrackColor = FunkyColors.Ember,
-                                    inactiveTrackColor = FunkyColors.SurfaceVariant
-                                )
+                                colors = SliderDefaults.colors(thumbColor = FunkyColors.Ember, activeTrackColor = FunkyColors.Ember, inactiveTrackColor = FunkyColors.SurfaceVariant)
                             )
                         }
                     }
@@ -491,43 +426,20 @@ fun ClipSettingsScreen(
                 color = FunkyColors.Surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Resolution",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Resolution", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ResolutionOption.entries.forEach { res ->
                             PresetPill(
                                 text = if (res == ResolutionOption.P720) "720p ★" else res.label,
                                 selected = state.resolution == res,
                                 modifier = Modifier.weight(1f),
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onResolutionChanged(res)
-                                }
+                                onClick = { onResolutionChanged(res) }
                             )
                         }
                     }
-
-                    Text(
-                        text = "Download engine mode",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Text("Download engine mode", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DownloadMode.entries.forEach { mode ->
                             val shortLabel = when (mode) {
                                 DownloadMode.AUTO -> "Auto"
@@ -538,47 +450,18 @@ fun ClipSettingsScreen(
                                 text = shortLabel,
                                 selected = state.downloadMode == mode,
                                 modifier = Modifier.weight(1f),
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDownloadModeChanged(mode)
-                                }
+                                onClick = { onDownloadModeChanged(mode) }
                             )
                         }
                     }
-                    Text(
-                        text = state.downloadMode.subtitle,
-                        fontSize = 12.sp,
-                        color = FunkyColors.TextSecondary,
-                        lineHeight = 16.sp
+                    Text(state.downloadMode.subtitle, fontSize = 12.sp, color = FunkyColors.TextSecondary, lineHeight = 16.sp)
+                    ToggleRow(
+                        title = "Burn-in auto captions",
+                        subtitle = "Adds English YouTube subtitles if available",
+                        checked = state.includeCaptions,
+                        accent = FunkyColors.Ember,
+                        onCheckedChange = onIncludeCaptionsChanged
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = "Burn-in auto captions",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = FunkyColors.TextPrimary
-                            )
-                            Text(
-                                text = "Adds English YouTube subtitles if available",
-                                fontSize = 12.sp,
-                                color = FunkyColors.TextSecondary
-                            )
-                        }
-                        Switch(
-                            checked = state.includeCaptions,
-                            onCheckedChange = onIncludeCaptionsChanged,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = FunkyColors.Ember
-                            )
-                        )
-                    }
                 }
             }
 
@@ -589,29 +472,40 @@ fun ClipSettingsScreen(
                     border = BorderStroke(1.dp, FunkyColors.Warning.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            tint = FunkyColors.Warning,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = FunkyColors.Warning, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = previewWarning,
-                            color = FunkyColors.Warning,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp
-                        )
+                        Text(previewWarning, color = FunkyColors.Warning, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                 }
             }
-
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    accent: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+            Text(subtitle, fontSize = 11.sp, color = FunkyColors.TextSecondary, lineHeight = 15.sp)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = accent)
+        )
     }
 }
 
@@ -625,9 +519,7 @@ private fun PresetPill(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = if (selected) FunkyColors.Ember else FunkyColors.SurfaceVariant,
-        modifier = modifier
-            .height(40.dp)
-            .clickable(onClick = onClick)
+        modifier = modifier.height(40.dp).clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -655,10 +547,7 @@ private fun AspectRatioCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) FunkyColors.Ember.copy(alpha = 0.12f) else FunkyColors.SurfaceVariant,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) FunkyColors.Ember else FunkyColors.Divider
-        ),
+        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) FunkyColors.Ember else FunkyColors.Divider),
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Column(
@@ -666,11 +555,7 @@ private fun AspectRatioCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Canvas(
-                modifier = Modifier
-                    .width(72.dp)
-                    .height(44.dp)
-            ) {
+            Canvas(modifier = Modifier.width(72.dp).height(44.dp)) {
                 val frameColor = accent.copy(alpha = if (isVertical) 0.35f else 1f)
                 drawRoundRect(
                     color = frameColor,
@@ -692,17 +577,8 @@ private fun AspectRatioCard(
                     )
                 }
             }
-            Text(
-                text = title,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = FunkyColors.TextPrimary
-            )
-            Text(
-                text = subtitle,
-                fontSize = 11.sp,
-                color = FunkyColors.TextSecondary
-            )
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+            Text(subtitle, fontSize = 11.sp, color = FunkyColors.TextSecondary)
         }
     }
 }

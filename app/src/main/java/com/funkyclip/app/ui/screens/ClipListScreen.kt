@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
@@ -37,6 +38,8 @@ import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +60,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,6 +75,7 @@ import com.funkyclip.app.ui.components.StatusPill
 import com.funkyclip.app.ui.components.StickyPillCtaBar
 import com.funkyclip.app.ui.theme.FunkyColors
 import com.funkyclip.app.ui.theme.TabularStyle
+import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,6 +93,9 @@ fun ClipListScreen(
 ) {
     val meta = state.videoMetadata ?: return
     val haptics = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var editingClipId by remember { mutableStateOf<String?>(null) }
     var editingStart by remember { mutableStateOf(true) }
@@ -99,35 +109,19 @@ fun ClipListScreen(
 
     Scaffold(
         containerColor = FunkyColors.Background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = FunkyColors.Background,
-                    titleContentColor = FunkyColors.TextPrimary
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = FunkyColors.Background, titleContentColor = FunkyColors.TextPrimary),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = FunkyColors.TextPrimary
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = FunkyColors.TextPrimary)
                     }
                 },
-                title = {
-                    Text(
-                        text = "Clip List",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
+                title = { Text("Clip List", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
                 actions = {
                     IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = FunkyColors.TextPrimary
-                        )
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = FunkyColors.TextPrimary)
                     }
                 }
             )
@@ -159,9 +153,7 @@ fun ClipListScreen(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
+            modifier = Modifier.fillMaxSize().padding(padding),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -182,23 +174,10 @@ fun ClipListScreen(
                         border = BorderStroke(1.dp, FunkyColors.Warning.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = FunkyColors.Warning,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = FunkyColors.Warning, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = state.capacityWarning,
-                                color = FunkyColors.Warning,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
+                            Text(state.capacityWarning, color = FunkyColors.Warning, fontSize = 12.sp, lineHeight = 16.sp)
                         }
                     }
                 }
@@ -217,36 +196,19 @@ fun ClipListScreen(
                         color = FunkyColors.TextSecondary,
                         style = TabularStyle
                     )
-                    TextButton(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onAddClip()
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = FunkyColors.Ember,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    TextButton(onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAddClip()
+                    }) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = FunkyColors.Ember, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Add Clip",
-                            color = FunkyColors.Ember,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("Add Clip", color = FunkyColors.Ember, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
             if (state.listNotice != null) {
-                item {
-                    Text(
-                        text = state.listNotice,
-                        fontSize = 12.sp,
-                        color = FunkyColors.Cyan
-                    )
-                }
+                item { Text(state.listNotice, fontSize = 12.sp, color = FunkyColors.Cyan) }
             }
 
             items(state.clips, key = { it.id }) { clip ->
@@ -256,24 +218,22 @@ fun ClipListScreen(
                     videoDurationSeconds = meta.durationSeconds,
                     isVerticalCrop = state.aspectRatio.isVerticalCrop,
                     errorText = errorText,
+                    onCopyHook = { text ->
+                        clipboard.setText(AnnotatedString(text))
+                        scope.launch { snackbarHostState.showSnackbar("Hook title copied.") }
+                    },
                     onPreview = { onPreviewMoment(meta.canonicalUrl, clip.startSeconds) },
                     onDelete = { onDeleteClip(clip.id) },
                     onAdjustStart = { delta ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val newStart = (clip.startSeconds + delta).coerceIn(0L, meta.durationSeconds)
-                        onUpdateClipRange(clip.id, newStart, clip.endSeconds)
+                        onUpdateClipRange(clip.id, (clip.startSeconds + delta).coerceIn(0L, meta.durationSeconds), clip.endSeconds)
                     },
                     onAdjustEnd = { delta ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val newEnd = (clip.endSeconds + delta).coerceIn(0L, meta.durationSeconds)
-                        onUpdateClipRange(clip.id, clip.startSeconds, newEnd)
+                        onUpdateClipRange(clip.id, clip.startSeconds, (clip.endSeconds + delta).coerceIn(0L, meta.durationSeconds))
                     },
-                    onScrubRange = { newStart, newEnd ->
-                        onUpdateClipRange(clip.id, newStart, newEnd)
-                    },
-                    onCropPanChanged = { pos ->
-                        onUpdateClipCropPosition(clip.id, pos)
-                    },
+                    onScrubRange = { s, e -> onUpdateClipRange(clip.id, s, e) },
+                    onCropPanChanged = { pos -> onUpdateClipCropPosition(clip.id, pos) },
                     onEditStart = {
                         editingClipId = clip.id
                         editingStart = true
@@ -288,7 +248,6 @@ fun ClipListScreen(
                     }
                 )
             }
-
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
@@ -314,10 +273,7 @@ fun ClipListScreen(
                     )
                     OutlinedTextField(
                         value = dialogText,
-                        onValueChange = {
-                            dialogText = it
-                            dialogError = null
-                        },
+                        onValueChange = { dialogText = it; dialogError = null },
                         singleLine = true,
                         isError = dialogError != null,
                         shape = RoundedCornerShape(12.dp),
@@ -331,34 +287,23 @@ fun ClipListScreen(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (dialogError != null) {
-                        Text(dialogError!!, color = FunkyColors.Error, fontSize = 12.sp)
-                    }
+                    if (dialogError != null) Text(dialogError!!, color = FunkyColors.Error, fontSize = 12.sp)
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val parsed = TimeUtils.parseTimestamp(dialogText)
-                        if (parsed == null) {
-                            dialogError = "Enter a valid time like 01:30 or 90."
-                            return@TextButton
-                        }
-                        if (editingStart) {
-                            onUpdateClipRange(targetClip.id, parsed, targetClip.endSeconds)
-                        } else {
-                            onUpdateClipRange(targetClip.id, targetClip.startSeconds, parsed)
-                        }
-                        editingClipId = null
+                TextButton(onClick = {
+                    val parsed = TimeUtils.parseTimestamp(dialogText)
+                    if (parsed == null) {
+                        dialogError = "Enter a valid time like 01:30 or 90."
+                        return@TextButton
                     }
-                ) {
-                    Text("Apply", color = FunkyColors.Ember, fontWeight = FontWeight.SemiBold)
-                }
+                    if (editingStart) onUpdateClipRange(targetClip.id, parsed, targetClip.endSeconds)
+                    else onUpdateClipRange(targetClip.id, targetClip.startSeconds, parsed)
+                    editingClipId = null
+                }) { Text("Apply", color = FunkyColors.Ember, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { editingClipId = null }) {
-                    Text("Cancel", color = FunkyColors.TextSecondary)
-                }
+                TextButton(onClick = { editingClipId = null }) { Text("Cancel", color = FunkyColors.TextSecondary) }
             }
         )
     }
@@ -371,50 +316,22 @@ private fun HeatmapTimelineCard(
     clips: List<ClipDraft>,
     durationSeconds: Long
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = FunkyColors.Surface,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = FunkyColors.TextPrimary
-                )
-                Text(
-                    text = "00:00 — ${TimeUtils.formatTimestamp(durationSeconds)}",
-                    fontSize = 11.sp,
-                    color = FunkyColors.TextSecondary,
-                    style = TabularStyle
-                )
+    Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                Text("00:00 — ${TimeUtils.formatTimestamp(durationSeconds)}", fontSize = 11.sp, color = FunkyColors.TextSecondary, style = TabularStyle)
             }
-
             Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp)
-                    .background(FunkyColors.SurfaceVariant, RoundedCornerShape(10.dp))
+                modifier = Modifier.fillMaxWidth().height(68.dp).background(FunkyColors.SurfaceVariant, RoundedCornerShape(10.dp))
             ) {
                 val safeDuration = durationSeconds.coerceAtLeast(1L).toFloat()
-
                 if (heatmap.isNotEmpty()) {
                     val linePath = Path()
                     val fillPath = Path()
                     fillPath.moveTo(0f, size.height)
-
                     heatmap.forEachIndexed { idx, pt ->
-                        val x = ((pt.startSeconds + pt.endSeconds) / 2.0 / safeDuration).toFloat()
-                            .coerceIn(0f, 1f) * size.width
+                        val x = ((pt.startSeconds + pt.endSeconds) / 2.0 / safeDuration).toFloat().coerceIn(0f, 1f) * size.width
                         val y = size.height - (pt.value.toFloat().coerceIn(0f, 1f) * (size.height - 8f))
                         if (idx == 0) {
                             linePath.moveTo(x, y)
@@ -424,40 +341,17 @@ private fun HeatmapTimelineCard(
                             fillPath.lineTo(x, y)
                         }
                     }
-
                     fillPath.lineTo(size.width, size.height)
                     fillPath.close()
-
-                    drawPath(
-                        path = fillPath,
-                        color = FunkyColors.Cyan.copy(alpha = 0.30f)
-                    )
-                    drawPath(
-                        path = linePath,
-                        color = FunkyColors.Cyan,
-                        style = Stroke(
-                            width = 3f,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
-                    )
+                    drawPath(path = fillPath, color = FunkyColors.Cyan.copy(alpha = 0.30f))
+                    drawPath(path = linePath, color = FunkyColors.Cyan, style = Stroke(width = 3f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
-
                 clips.forEach { clip ->
                     val startX = (clip.startSeconds.toFloat() / safeDuration).coerceIn(0f, 1f) * size.width
                     val endX = (clip.endSeconds.toFloat() / safeDuration).coerceIn(0f, 1f) * size.width
                     val blockW = (endX - startX).coerceAtLeast(4f)
-                    drawRect(
-                        color = FunkyColors.Ember.copy(alpha = 0.42f),
-                        topLeft = Offset(startX, 0f),
-                        size = Size(blockW, size.height)
-                    )
-                    drawLine(
-                        color = FunkyColors.Ember,
-                        start = Offset(startX, 0f),
-                        end = Offset(startX, size.height),
-                        strokeWidth = 2f
-                    )
+                    drawRect(color = FunkyColors.Ember.copy(alpha = 0.42f), topLeft = Offset(startX, 0f), size = Size(blockW, size.height))
+                    drawLine(color = FunkyColors.Ember, start = Offset(startX, 0f), end = Offset(startX, size.height), strokeWidth = 2f)
                 }
             }
         }
@@ -470,6 +364,7 @@ private fun ClipDraftCard(
     videoDurationSeconds: Long,
     isVerticalCrop: Boolean,
     errorText: String?,
+    onCopyHook: (String) -> Unit,
     onPreview: () -> Unit,
     onDelete: () -> Unit,
     onAdjustStart: (Long) -> Unit,
@@ -484,25 +379,12 @@ private fun ClipDraftCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = FunkyColors.Surface,
-        border = BorderStroke(
-            width = if (errorText != null) 1.5.dp else 1.dp,
-            color = if (errorText != null) FunkyColors.Error else FunkyColors.Divider
-        ),
+        border = BorderStroke(if (errorText != null) 1.5.dp else 1.dp, if (errorText != null) FunkyColors.Error else FunkyColors.Divider),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     StatusPill(text = "#${clip.number}", accentColor = FunkyColors.Ember)
                     if (clip.viralScore != null) {
                         StatusPill(text = "AI ${clip.viralScore}", accentColor = FunkyColors.Cyan)
@@ -511,74 +393,63 @@ private fun ClipDraftCard(
                     } else if (clip.isAudioEnergyPeak) {
                         StatusPill(text = "Energy Peak", accentColor = FunkyColors.Cyan)
                     }
-                    StatusPill(
-                        text = "${clip.durationSeconds}s",
-                        accentColor = if (errorText == null) FunkyColors.TextSecondary else FunkyColors.Error
-                    )
+                    if (clip.isCommentPeak) {
+                        StatusPill(text = "Comment", accentColor = FunkyColors.Ember)
+                    }
+                    StatusPill(text = "${clip.durationSeconds}s", accentColor = if (errorText == null) FunkyColors.TextSecondary else FunkyColors.Error)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showFineTrim = !showFineTrim },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Fine trim & crop",
-                            tint = if (showFineTrim) FunkyColors.Ember else FunkyColors.TextSecondary
-                        )
+                    IconButton(onClick = { showFineTrim = !showFineTrim }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "Fine trim & crop", tint = if (showFineTrim) FunkyColors.Ember else FunkyColors.TextSecondary)
                     }
-                    IconButton(
-                        onClick = onPreview,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Preview clip moment",
-                            tint = FunkyColors.Cyan
-                        )
+                    IconButton(onClick = onPreview, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Preview clip moment", tint = FunkyColors.Cyan)
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete clip",
-                            tint = FunkyColors.TextSecondary
-                        )
+                    IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete clip", tint = FunkyColors.TextSecondary)
                     }
                 }
             }
 
-            if (!clip.viralReason.isNullOrBlank()) {
+            if (!clip.hookTitle.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(FunkyColors.SurfaceVariant, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = clip.hookTitle,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = FunkyColors.TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { onCopyHook(clip.hookTitle) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy hook title", tint = FunkyColors.Cyan, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            val breakdown = listOfNotNull(
+                clip.hookScore?.let { "Hook $it" },
+                clip.emotionScore?.let { "Emotion $it" },
+                clip.clarityScore?.let { "Clarity $it" }
+            ).joinToString(" • ")
+            if (!clip.viralReason.isNullOrBlank() || breakdown.isNotBlank()) {
                 Text(
-                    text = "Hook: ${clip.viralReason}",
-                    fontSize = 12.sp,
+                    text = listOfNotNull(clip.viralReason?.takeIf { it.isNotBlank() }, breakdown.takeIf { it.isNotBlank() }).joinToString(" — "),
+                    fontSize = 11.sp,
                     color = FunkyColors.Cyan
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 MiniStepper(text = "-5s", onClick = { onAdjustStart(-5L) })
-                TimeChip(
-                    seconds = clip.startSeconds,
-                    modifier = Modifier.weight(1f),
-                    onClick = onEditStart
-                )
+                TimeChip(seconds = clip.startSeconds, modifier = Modifier.weight(1f), onClick = onEditStart)
                 MiniStepper(text = "+5s", onClick = { onAdjustStart(5L) })
-
                 Text("→", color = FunkyColors.TextSecondary, fontSize = 14.sp)
-
                 MiniStepper(text = "-5s", onClick = { onAdjustEnd(-5L) })
-                TimeChip(
-                    seconds = clip.endSeconds,
-                    modifier = Modifier.weight(1f),
-                    onClick = onEditEnd
-                )
+                TimeChip(seconds = clip.endSeconds, modifier = Modifier.weight(1f), onClick = onEditEnd)
                 MiniStepper(text = "+5s", onClick = { onAdjustEnd(5L) })
             }
 
@@ -601,17 +472,10 @@ private fun ClipDraftCard(
                             onScrubRange(s, e)
                         },
                         valueRange = 0f..maxDur,
-                        colors = SliderDefaults.colors(
-                            thumbColor = FunkyColors.Ember,
-                            activeTrackColor = FunkyColors.Ember,
-                            inactiveTrackColor = FunkyColors.SurfaceVariant
-                        )
+                        colors = SliderDefaults.colors(thumbColor = FunkyColors.Ember, activeTrackColor = FunkyColors.Ember, inactiveTrackColor = FunkyColors.SurfaceVariant)
                     )
                     if (isVerticalCrop) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("9:16 pan", fontSize = 11.sp, color = FunkyColors.TextSecondary)
                             Text(
                                 text = when {
@@ -628,29 +492,16 @@ private fun ClipDraftCard(
                             value = clip.cropPosition,
                             onValueChange = onCropPanChanged,
                             valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = FunkyColors.Cyan,
-                                activeTrackColor = FunkyColors.Cyan,
-                                inactiveTrackColor = FunkyColors.SurfaceVariant
-                            )
+                            colors = SliderDefaults.colors(thumbColor = FunkyColors.Cyan, activeTrackColor = FunkyColors.Cyan, inactiveTrackColor = FunkyColors.SurfaceVariant)
                         )
                     }
                 }
             }
 
             if (errorText != null) {
-                Text(
-                    text = errorText,
-                    color = FunkyColors.Error,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                Text(errorText, color = FunkyColors.Error, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             } else if (clip.endSeconds > videoDurationSeconds) {
-                Text(
-                    text = "End time exceeds ${TimeUtils.formatTimestamp(videoDurationSeconds)}",
-                    color = FunkyColors.Error,
-                    fontSize = 12.sp
-                )
+                Text("End time exceeds ${TimeUtils.formatTimestamp(videoDurationSeconds)}", color = FunkyColors.Error, fontSize = 12.sp)
             }
         }
     }
@@ -661,18 +512,10 @@ private fun TimeChip(seconds: Long, modifier: Modifier = Modifier, onClick: () -
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = FunkyColors.SurfaceVariant,
-        modifier = modifier
-            .height(40.dp)
-            .clickable(onClick = onClick)
+        modifier = modifier.height(40.dp).clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = TimeUtils.formatTimestamp(seconds),
-                color = FunkyColors.TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                style = TabularStyle
-            )
+            Text(TimeUtils.formatTimestamp(seconds), color = FunkyColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, style = TabularStyle)
         }
     }
 }
@@ -683,18 +526,10 @@ private fun MiniStepper(text: String, onClick: () -> Unit) {
         shape = RoundedCornerShape(8.dp),
         color = FunkyColors.SurfaceVariant,
         border = BorderStroke(1.dp, FunkyColors.Divider),
-        modifier = Modifier
-            .size(width = 34.dp, height = 40.dp)
-            .clickable(onClick = onClick)
+        modifier = Modifier.size(width = 34.dp, height = 40.dp).clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = text,
-                color = FunkyColors.TextPrimary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = TabularStyle
-            )
+            Text(text, color = FunkyColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, style = TabularStyle)
         }
     }
 }

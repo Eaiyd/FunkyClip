@@ -6,7 +6,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Local-only storage for OpenAI-compatible AI provider profiles (DeepSeek, OpenRouter, Groq, etc.).
+ * Local-only storage for OpenAI-compatible AI provider profiles, viral style presets,
+ * and editable viral scoring prompt template.
  * API keys are NEVER written to GitHub or logged to ErrorLogStore.
  */
 data class AiProviderConfig(
@@ -29,6 +30,15 @@ object AiProviderStore {
     private const val KEY_PROVIDERS = "providers_json"
     private const val KEY_USE_AI_SCORING = "use_ai_viral_scoring"
     private const val KEY_USE_AUDIO_ENERGY = "use_audio_energy_fallback"
+    private const val KEY_USE_COMMENT_MINING = "use_comment_mining"
+    private const val KEY_USE_FULL_TRANSCRIPT = "use_full_transcript_scan"
+    private const val KEY_VIRAL_STYLE = "viral_style_preset"
+    private const val KEY_PROMPT_TEMPLATE = "custom_prompt_template"
+
+    const val DEFAULT_PROMPT_TEMPLATE =
+        "Pick the top {{COUNT}} most viral short-form clips (~{{LENGTH}}s each). {{STYLE}} " +
+            "Return ONLY a JSON array (no markdown): " +
+            "[{\"start\":int,\"end\":int,\"viral_score\":0-100,\"hook_score\":0-100,\"emotion_score\":0-100,\"clarity_score\":0-100,\"hook_title\":\"<=7 words\",\"reason\":\"<=8 words\"}]"
 
     val presets: List<AiProviderPreset> = listOf(
         AiProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
@@ -88,27 +98,53 @@ object AiProviderStore {
             .apply()
     }
 
-    fun isAiScoringEnabled(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_USE_AI_SCORING, true)
-    }
+    fun isAiScoringEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_USE_AI_SCORING, true)
 
     fun setAiScoringEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_USE_AI_SCORING, enabled)
-            .apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_USE_AI_SCORING, enabled).apply()
     }
 
-    fun isAudioEnergyEnabled(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_USE_AUDIO_ENERGY, true)
-    }
+    fun isAudioEnergyEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_USE_AUDIO_ENERGY, true)
 
     fun setAudioEnergyEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_USE_AUDIO_ENERGY, enabled)
-            .apply()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_USE_AUDIO_ENERGY, enabled).apply()
+    }
+
+    fun isCommentMiningEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_USE_COMMENT_MINING, true)
+
+    fun setCommentMiningEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_USE_COMMENT_MINING, enabled).apply()
+    }
+
+    fun isFullTranscriptScanEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_USE_FULL_TRANSCRIPT, true)
+
+    fun setFullTranscriptScanEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean(KEY_USE_FULL_TRANSCRIPT, enabled).apply()
+    }
+
+    fun getViralStyle(context: Context): ViralStylePreset {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_VIRAL_STYLE, ViralStylePreset.BALANCED.name)
+        return ViralStylePreset.entries.firstOrNull { it.name == raw } ?: ViralStylePreset.BALANCED
+    }
+
+    fun setViralStyle(context: Context, style: ViralStylePreset) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_VIRAL_STYLE, style.name).apply()
+    }
+
+    fun getPromptTemplate(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PROMPT_TEMPLATE, DEFAULT_PROMPT_TEMPLATE)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_PROMPT_TEMPLATE
+    }
+
+    fun setPromptTemplate(context: Context, template: String) {
+        val cleaned = template.trim().ifBlank { DEFAULT_PROMPT_TEMPLATE }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_PROMPT_TEMPLATE, cleaned).apply()
     }
 }

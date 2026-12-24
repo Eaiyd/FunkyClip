@@ -73,7 +73,10 @@ fun SettingsScreen(
     onFetchModels: (baseUrl: String, apiKey: String) -> Unit,
     onSaveAiProvider: (AiProviderConfig) -> Unit,
     onDeleteAiProvider: (String) -> Unit,
-    onToggleAiProvider: (String, Boolean) -> Unit
+    onToggleAiProvider: (String, Boolean) -> Unit,
+    onSavePromptTemplate: (String) -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onOpenUrl: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -83,71 +86,39 @@ fun SettingsScreen(
     var baseUrl by remember { mutableStateOf("https://api.deepseek.com/v1") }
     var apiKey by remember { mutableStateOf("") }
     var modelName by remember { mutableStateOf("deepseek-chat") }
+    var promptDraft by remember(state.promptTemplate) { mutableStateOf(state.promptTemplate) }
 
     Scaffold(
         containerColor = FunkyColors.Background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = FunkyColors.Background,
-                    titleContentColor = FunkyColors.TextPrimary
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = FunkyColors.Background, titleContentColor = FunkyColors.TextPrimary),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = FunkyColors.TextPrimary
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = FunkyColors.TextPrimary)
                     }
                 },
-                title = {
-                    Text(
-                        text = "App Settings",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                title = { Text("App Settings", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
             )
         }
     ) { padding ->
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // AI Viral Scoring Providers Card
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = FunkyColors.Surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("AI Viral Scoring APIs (Local Only)", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
                     Text(
-                        text = "AI Viral Scoring APIs (Local Only)",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Text(
-                        text = "Add DeepSeek, Groq, OpenRouter, or any OpenAI-compatible Base URL + API key. Keys stay on your phone. Multiple enabled providers auto-failover.",
+                        "Add DeepSeek, Groq, OpenRouter, or any OpenAI-compatible Base URL + API key. Keys stay on your phone. Multiple enabled providers auto-failover.",
                         fontSize = 12.sp,
                         color = FunkyColors.TextSecondary,
                         lineHeight = 16.sp
                     )
-
-                    // Preset quick-fill chips
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AiProviderStore.presets.forEach { preset ->
@@ -170,122 +141,62 @@ fun SettingsScreen(
                             }
                         }
                     }
-
                     OutlinedTextField(
-                        value = providerName,
-                        onValueChange = { providerName = it },
-                        label = { Text("Provider Name") },
-                        singleLine = true,
+                        value = providerName, onValueChange = { providerName = it }, label = { Text("Provider Name") }, singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = FunkyColors.SurfaceVariant,
-                            unfocusedContainerColor = FunkyColors.SurfaceVariant,
-                            focusedBorderColor = FunkyColors.Ember,
-                            unfocusedBorderColor = FunkyColors.Divider
-                        ),
+                        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = FunkyColors.SurfaceVariant, unfocusedContainerColor = FunkyColors.SurfaceVariant, focusedBorderColor = FunkyColors.Ember, unfocusedBorderColor = FunkyColors.Divider),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = baseUrl,
-                        onValueChange = { baseUrl = it },
-                        label = { Text("Base URL") },
-                        singleLine = true,
+                        value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = FunkyColors.SurfaceVariant,
-                            unfocusedContainerColor = FunkyColors.SurfaceVariant,
-                            focusedBorderColor = FunkyColors.Ember,
-                            unfocusedBorderColor = FunkyColors.Divider
-                        ),
+                        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = FunkyColors.SurfaceVariant, unfocusedContainerColor = FunkyColors.SurfaceVariant, focusedBorderColor = FunkyColors.Ember, unfocusedBorderColor = FunkyColors.Divider),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = { apiKey = it },
-                        label = { Text("API Key") },
-                        singleLine = true,
+                        value = apiKey, onValueChange = { apiKey = it }, label = { Text("API Key") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = FunkyColors.SurfaceVariant,
-                            unfocusedContainerColor = FunkyColors.SurfaceVariant,
-                            focusedBorderColor = FunkyColors.Ember,
-                            unfocusedBorderColor = FunkyColors.Divider
-                        ),
+                        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = FunkyColors.SurfaceVariant, unfocusedContainerColor = FunkyColors.SurfaceVariant, focusedBorderColor = FunkyColors.Ember, unfocusedBorderColor = FunkyColors.Divider),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = modelName,
-                        onValueChange = { modelName = it },
-                        label = { Text("Model ID (or Fetch below)") },
-                        singleLine = true,
+                        value = modelName, onValueChange = { modelName = it }, label = { Text("Model ID (or Fetch below)") }, singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = FunkyColors.SurfaceVariant,
-                            unfocusedContainerColor = FunkyColors.SurfaceVariant,
-                            focusedBorderColor = FunkyColors.Ember,
-                            unfocusedBorderColor = FunkyColors.Divider
-                        ),
+                        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = FunkyColors.SurfaceVariant, unfocusedContainerColor = FunkyColors.SurfaceVariant, focusedBorderColor = FunkyColors.Ember, unfocusedBorderColor = FunkyColors.Divider),
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     if (state.isFetchingModels) {
-                        LinearProgressIndicator(
-                            color = FunkyColors.Cyan,
-                            trackColor = FunkyColors.SurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        LinearProgressIndicator(color = FunkyColors.Cyan, trackColor = FunkyColors.SurfaceVariant, modifier = Modifier.fillMaxWidth())
                     }
                     if (state.aiModelFetchMessage != null) {
-                        Text(
-                            text = state.aiModelFetchMessage,
-                            fontSize = 12.sp,
-                            color = FunkyColors.Cyan
-                        )
+                        Text(state.aiModelFetchMessage, fontSize = 12.sp, color = FunkyColors.Cyan)
                     }
                     if (state.fetchedModels.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             state.fetchedModels.take(15).forEach { m ->
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (modelName == m) FunkyColors.Cyan.copy(alpha = 0.25f) else FunkyColors.SurfaceVariant,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (modelName == m) FunkyColors.Cyan else FunkyColors.Divider
-                                    ),
+                                    border = BorderStroke(1.dp, if (modelName == m) FunkyColors.Cyan else FunkyColors.Divider),
                                     modifier = Modifier.clickable { modelName = m }
                                 ) {
-                                    Text(
-                                        text = m,
-                                        fontSize = 11.sp,
-                                        color = FunkyColors.TextPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
+                                    Text(m, fontSize = 11.sp, color = FunkyColors.TextPrimary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                                 }
                             }
                         }
                     }
-
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { onFetchModels(baseUrl, apiKey) },
                             enabled = !state.isFetchingModels && baseUrl.isNotBlank() && apiKey.isNotBlank(),
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, FunkyColors.Cyan)
-                        ) {
-                            Text("Fetch Models", color = FunkyColors.Cyan)
-                        }
+                        ) { Text("Fetch Models", color = FunkyColors.Cyan) }
                         Button(
                             onClick = {
                                 if (baseUrl.isBlank() || apiKey.isBlank()) {
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Enter Base URL and API Key first.")
-                                    }
+                                    scope.launch { snackbarHostState.showSnackbar("Enter Base URL and API Key first.") }
                                     return@Button
                                 }
                                 onSaveAiProvider(
@@ -298,287 +209,178 @@ fun SettingsScreen(
                                     )
                                 )
                                 apiKey = ""
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("AI provider saved locally.")
-                                }
+                                scope.launch { snackbarHostState.showSnackbar("AI provider saved locally.") }
                             },
                             shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = FunkyColors.Ember,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Text("Save Provider")
-                        }
+                            colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.Ember, contentColor = Color.White)
+                        ) { Text("Save Provider") }
                     }
-
                     if (state.aiProviders.isNotEmpty()) {
-                        Text(
-                            text = "Saved Providers (${state.aiProviders.size})",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = FunkyColors.TextSecondary,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+                        Text("Saved Providers (${state.aiProviders.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextSecondary, modifier = Modifier.padding(top = 4.dp))
                         state.aiProviders.forEach { p ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = FunkyColors.SurfaceVariant,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                            Surface(shape = RoundedCornerShape(12.dp), color = FunkyColors.SurfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = p.name,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = FunkyColors.TextPrimary
-                                        )
-                                        Text(
-                                            text = "${p.model.ifBlank { "auto model" }} • key ****${p.apiKey.takeLast(4)}",
-                                            fontSize = 11.sp,
-                                            color = FunkyColors.TextSecondary
-                                        )
+                                        Text(p.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                                        Text("${p.model.ifBlank { "auto model" }} • key ****${p.apiKey.takeLast(4)}", fontSize = 11.sp, color = FunkyColors.TextSecondary)
                                     }
                                     Switch(
                                         checked = p.enabled,
                                         onCheckedChange = { onToggleAiProvider(p.id, it) },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.White,
-                                            checkedTrackColor = FunkyColors.Ember
-                                        )
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = FunkyColors.Ember)
                                     )
                                     IconButton(onClick = { onDeleteAiProvider(p.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete provider",
-                                            tint = FunkyColors.TextSecondary
-                                        )
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete provider", tint = FunkyColors.TextSecondary)
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Editable AI Prompt Template Card
+            Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Editable AI Prompt Template", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Text("Use {{COUNT}}, {{LENGTH}}, and {{STYLE}} placeholders to customize how clips are scored without rebuilding the app.", fontSize = 12.sp, color = FunkyColors.TextSecondary)
+                    OutlinedTextField(
+                        value = promptDraft,
+                        onValueChange = { promptDraft = it },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = FunkyColors.SurfaceVariant, unfocusedContainerColor = FunkyColors.SurfaceVariant, focusedBorderColor = FunkyColors.Cyan, unfocusedBorderColor = FunkyColors.Divider),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                onSavePromptTemplate(promptDraft)
+                                scope.launch { snackbarHostState.showSnackbar("Prompt template saved.") }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.Cyan, contentColor = FunkyColors.Background)
+                        ) { Text("Save Prompt") }
+                        OutlinedButton(
+                            onClick = {
+                                promptDraft = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+                                onSavePromptTemplate(AiProviderStore.DEFAULT_PROMPT_TEMPLATE)
+                                scope.launch { snackbarHostState.showSnackbar("Reset to default prompt.") }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, FunkyColors.Divider)
+                        ) { Text("Reset Default", color = FunkyColors.TextSecondary) }
                     }
                 }
             }
 
             // yt-dlp Engine Card
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = FunkyColors.Surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "yt-dlp Engine",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Text(
-                        text = "Installed version: ${state.ytDlpVersion}",
-                        fontSize = 13.sp,
-                        color = FunkyColors.TextSecondary,
-                        style = TabularStyle
-                    )
-                    Text(
-                        text = "Last updated: ${state.ytDlpLastUpdated}",
-                        fontSize = 12.sp,
-                        color = FunkyColors.TextSecondary
-                    )
-                    if (state.isUpdatingYtDlp) {
-                        LinearProgressIndicator(
-                            color = FunkyColors.Ember,
-                            trackColor = FunkyColors.SurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (state.ytDlpUpdateMessage != null) {
-                        Text(
-                            text = state.ytDlpUpdateMessage,
-                            fontSize = 12.sp,
-                            color = FunkyColors.Cyan
-                        )
-                    }
+            Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("yt-dlp Engine", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Text("Installed version: ${state.ytDlpVersion}", fontSize = 13.sp, color = FunkyColors.TextSecondary, style = TabularStyle)
+                    Text("Last updated: ${state.ytDlpLastUpdated}", fontSize = 12.sp, color = FunkyColors.TextSecondary)
+                    if (state.isUpdatingYtDlp) LinearProgressIndicator(color = FunkyColors.Ember, trackColor = FunkyColors.SurfaceVariant, modifier = Modifier.fillMaxWidth())
+                    if (state.ytDlpUpdateMessage != null) Text(state.ytDlpUpdateMessage, fontSize = 12.sp, color = FunkyColors.Cyan)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = onUpdateYtDlp,
                             enabled = !state.isUpdatingYtDlp,
                             shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = FunkyColors.Ember,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Text(if (state.isUpdatingYtDlp) "Working..." else "Update yt-dlp")
-                        }
+                            colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.Ember, contentColor = Color.White)
+                        ) { Text(if (state.isUpdatingYtDlp) "Working..." else "Update yt-dlp") }
                         OutlinedButton(
                             onClick = onRepairYtDlp,
                             enabled = !state.isUpdatingYtDlp,
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, FunkyColors.Divider)
-                        ) {
-                            Text("Repair Engine", color = FunkyColors.TextPrimary)
-                        }
+                        ) { Text("Repair Engine", color = FunkyColors.TextPrimary) }
                     }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = FunkyColors.Surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Storage",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Text(
-                        text = "Free space: ${StorageHelper.formatBytes(state.freeStorageBytes)}",
-                        fontSize = 13.sp,
-                        color = FunkyColors.TextSecondary,
-                        style = TabularStyle
-                    )
-                    Text(
-                        text = "Temp files: ${StorageHelper.formatBytes(state.tempStorageBytes)}",
-                        fontSize = 13.sp,
-                        color = FunkyColors.TextSecondary,
-                        style = TabularStyle
-                    )
+            // Storage Card
+            Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Storage", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Text("Free space: ${StorageHelper.formatBytes(state.freeStorageBytes)}", fontSize = 13.sp, color = FunkyColors.TextSecondary, style = TabularStyle)
+                    Text("Temp files: ${StorageHelper.formatBytes(state.tempStorageBytes)}", fontSize = 13.sp, color = FunkyColors.TextSecondary, style = TabularStyle)
                     OutlinedButton(
                         onClick = {
                             val freed = onCleanTempFiles()
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    "Cleaned ${StorageHelper.formatBytes(freed)} of temp files."
-                                )
-                            }
+                            scope.launch { snackbarHostState.showSnackbar("Cleaned ${StorageHelper.formatBytes(freed)} of temp files.") }
                         },
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, FunkyColors.Divider)
-                    ) {
-                        Text("Clean Temp Files", color = FunkyColors.TextPrimary)
-                    }
+                    ) { Text("Clean Temp Files", color = FunkyColors.TextPrimary) }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = FunkyColors.Surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Error Log",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = FunkyColors.LogBackground,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 100.dp, max = 240.dp)
-                    ) {
+            // Error Log Card
+            Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Error Log", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Surface(shape = RoundedCornerShape(12.dp), color = FunkyColors.LogBackground, modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 240.dp)) {
                         Text(
                             text = state.errorLogText.ifBlank { "No errors recorded yet." },
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
-                            color = if (state.errorLogText.isBlank()) {
-                                FunkyColors.TextSecondary
-                            } else {
-                                FunkyColors.TextPrimary
-                            },
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .verticalScroll(rememberScrollState())
-                                .horizontalScroll(rememberScrollState())
+                            color = if (state.errorLogText.isBlank()) FunkyColors.TextSecondary else FunkyColors.TextPrimary,
+                            modifier = Modifier.padding(12.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = {
-                                val textToCopy = state.errorLogText.ifBlank { "No errors recorded." }
-                                clipboard.setText(AnnotatedString(textToCopy))
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Error log copied to clipboard.")
-                                }
+                                clipboard.setText(AnnotatedString(state.errorLogText.ifBlank { "No errors recorded." }))
+                                scope.launch { snackbarHostState.showSnackbar("Error log copied to clipboard.") }
                             },
                             shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = FunkyColors.SurfaceVariant,
-                                contentColor = FunkyColors.TextPrimary
-                            )
-                        ) {
-                            Text("Copy Log")
-                        }
+                            colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.SurfaceVariant, contentColor = FunkyColors.TextPrimary)
+                        ) { Text("Copy Log") }
                         OutlinedButton(
                             onClick = {
                                 onClearErrorLog()
-                                scope.launch {
-                                    snackbarHostState.showSnackbar("Error log cleared.")
-                                }
+                                scope.launch { snackbarHostState.showSnackbar("Error log cleared.") }
                             },
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, FunkyColors.Divider)
-                        ) {
-                            Text("Clear", color = FunkyColors.TextSecondary)
-                        }
+                        ) { Text("Clear", color = FunkyColors.TextSecondary) }
                     }
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = FunkyColors.Surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "About",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = FunkyColors.TextPrimary
-                    )
-                    Text(
-                        text = "FunkyClip v${BuildConfig.VERSION_NAME}",
-                        fontSize = 13.sp,
-                        color = FunkyColors.TextSecondary
-                    )
-                    Text(
-                        text = state.androidVersionLabel,
-                        fontSize = 13.sp,
-                        color = FunkyColors.TextSecondary
-                    )
-                    Text(
-                        text = "CPU / ABIs: ${state.deviceAbi}",
-                        fontSize = 13.sp,
-                        color = FunkyColors.TextSecondary,
-                        style = TabularStyle
-                    )
+            // About & In-App Update Checker Card
+            Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("About & Updates", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
+                    Text("FunkyClip v${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = FunkyColors.TextSecondary)
+                    Text(state.androidVersionLabel, fontSize = 13.sp, color = FunkyColors.TextSecondary)
+                    Text("CPU / ABIs: ${state.deviceAbi}", fontSize = 13.sp, color = FunkyColors.TextSecondary, style = TabularStyle)
+                    if (state.isCheckingUpdate) {
+                        LinearProgressIndicator(color = FunkyColors.Cyan, trackColor = FunkyColors.SurfaceVariant, modifier = Modifier.fillMaxWidth())
+                    }
+                    if (state.updateCheckMessage != null) {
+                        Text(state.updateCheckMessage, fontSize = 12.sp, color = FunkyColors.Cyan)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = onCheckAppUpdate,
+                            enabled = !state.isCheckingUpdate,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, FunkyColors.Cyan)
+                        ) { Text("Check for Update", color = FunkyColors.Cyan) }
+                        if (!state.updateDownloadUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = { onOpenUrl(state.updateDownloadUrl) },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.Ember, contentColor = Color.White)
+                            ) { Text("Open GitHub") }
+                        }
+                    }
                 }
             }
-
             Spacer(Modifier.height(12.dp))
         }
     }

@@ -3,7 +3,7 @@ package com.funkyclip.app.core
 /**
  * Parses and trims SRT subtitle files to a specific clip time window so burned-in
  * captions align cleanly starting at 00:00:00,000, and extracts compact text snippets
- * for low-token AI viral scoring.
+ * or full-video compact transcripts for low-token AI viral scoring.
  */
 object SrtHelper {
 
@@ -88,6 +88,50 @@ object SrtHelper {
             lastLine = text
         }
         return phrases.joinToString(" ")
+    }
+
+    /**
+     * Collapses a full SRT file into compact `[120s] text...` lines (grouped into buckets)
+     * so an LLM can scan the whole video for quiet/hidden viral moments with low token usage.
+     */
+    fun buildCompactTranscript(
+        rawSrt: String,
+        bucketSeconds: Long = 15L,
+        maxChars: Int = 6000
+    ): String {
+        if (rawSrt.isBlank()) return ""
+        val safeBucket = bucketSeconds.coerceAtLeast(5L)
+        val blocks = rawSrt.replace("\r\n", "\n").replace("\r", "\n").split(Regex("\n\n+"))
+        val buckets = linkedMapOf<Long, MutableList<String>>()
+        var lastLine = ""
+
+        for (block in blocks) {
+            val lines = block.trim().lines().filter { it.isNotBlank() }
+            if (lines.size < 2) continue
+            val timeLineIdx = lines.indexOfFirst { timeRegex.containsMatchIn(it) }
+            if (timeLineIdx < 0) continue
+
+            val match = timeRegex.find(lines[timeLineIdx]) ?: continue
+            val g = match.groupValues
+            val cueStartSec = toMs(g[1], g[2], g[3], g[4]) / 1000L
+            val text = lines.drop(timeLineIdx + 1)
+                .joinToString(" ")
+                .replace(Regex("<[^>]+>"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (text.isBlank() || text == lastLine) continue
+            lastLine = text
+            val key = (cueStartSec / safeBucket) * safeBucket
+            buckets.getOrPut(key) { mutableListOf() }.add(text)
+        }
+
+        val sb = StringBuilder()
+        for ((sec, phrases) in buckets) {
+            val line = "[${sec}s] ${phrases.joinToString(" ")}\n"
+            if (sb.length + line.length > maxChars) break
+            sb.append(line)
+        }
+        return sb.toString().trim()
     }
 
     private fun toMs(h: String, m: String, s: String, ms: String): Long {

@@ -67,9 +67,7 @@ class MainActivity : ComponentActivity() {
                             onOpenSettings = vm::openSettings,
                             onUpdateYtDlp = vm::updateYtDlp,
                             onPreviewVideo = { url ->
-                                runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }
+                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                             }
                         )
 
@@ -85,7 +83,10 @@ class MainActivity : ComponentActivity() {
                             onDefaultCropPositionChanged = vm::onDefaultCropPositionChanged,
                             onIncludeCaptionsChanged = vm::onIncludeCaptionsChanged,
                             onUseAudioEnergyFallbackChanged = vm::onUseAudioEnergyFallbackChanged,
+                            onUseCommentMiningChanged = vm::onUseCommentMiningChanged,
+                            onUseFullTranscriptScanChanged = vm::onUseFullTranscriptScanChanged,
                             onUseAiViralScoringChanged = vm::onUseAiViralScoringChanged,
+                            onViralStyleChanged = vm::onViralStyleChanged,
                             onGenerateClipList = vm::generateClipList
                         )
 
@@ -99,10 +100,7 @@ class MainActivity : ComponentActivity() {
                             onUpdateClipCropPosition = vm::updateClipCropPosition,
                             onStartDownloads = vm::startDownloads,
                             onPreviewMoment = { baseUrl, startSec ->
-                                val previewUrl = "$baseUrl&t=${startSec}s"
-                                runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(previewUrl)))
-                                }
+                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$baseUrl&t=${startSec}s"))) }
                             }
                         )
 
@@ -136,7 +134,12 @@ class MainActivity : ComponentActivity() {
                             onFetchModels = vm::fetchModelsForProvider,
                             onSaveAiProvider = vm::saveAiProvider,
                             onDeleteAiProvider = vm::deleteAiProvider,
-                            onToggleAiProvider = vm::toggleAiProvider
+                            onToggleAiProvider = vm::toggleAiProvider,
+                            onSavePromptTemplate = vm::onSavePromptTemplate,
+                            onCheckAppUpdate = vm::checkForAppUpdate,
+                            onOpenUrl = { url ->
+                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            }
                         )
                     }
                 }
@@ -153,28 +156,18 @@ class MainActivity : ComponentActivity() {
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-            if (shared.isNotBlank()) {
-                vm.onSharedTextReceived(shared)
-            }
+            if (shared.isNotBlank()) vm.onSharedTextReceived(shared)
         }
     }
 
     private fun requestRuntimePermissionsIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-            if (ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                 storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
         }

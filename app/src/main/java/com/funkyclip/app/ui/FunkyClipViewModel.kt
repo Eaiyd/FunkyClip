@@ -4,9 +4,12 @@ import android.app.Application
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.funkyclip.app.BuildConfig
 import com.funkyclip.app.core.AiProviderConfig
 import com.funkyclip.app.core.AiProviderStore
+import com.funkyclip.app.core.AppUpdateChecker
 import com.funkyclip.app.core.ClipValidator
+import com.funkyclip.app.core.CommentTimestampMiner
 import com.funkyclip.app.core.ErrorClassifier
 import com.funkyclip.app.core.ErrorLogStore
 import com.funkyclip.app.core.PrefsStore
@@ -14,6 +17,7 @@ import com.funkyclip.app.core.ReplayRanker
 import com.funkyclip.app.core.SrtHelper
 import com.funkyclip.app.core.StorageHelper
 import com.funkyclip.app.core.ViralScorer
+import com.funkyclip.app.core.ViralStylePreset
 import com.funkyclip.app.core.YouTubeUrlValidator
 import com.funkyclip.app.data.AppScreen
 import com.funkyclip.app.data.AspectRatioOption
@@ -52,7 +56,10 @@ data class FunkyUiState(
     val defaultCropPosition: Float = 0.5f,
     val includeCaptions: Boolean = false,
     val useAudioEnergyFallback: Boolean = true,
+    val useCommentMining: Boolean = true,
+    val useFullTranscriptScan: Boolean = true,
     val useAiViralScoring: Boolean = true,
+    val viralStyle: ViralStylePreset = ViralStylePreset.BALANCED,
     val isAnalyzingClips: Boolean = false,
     val analysisStatusMessage: String? = null,
 
@@ -64,11 +71,17 @@ data class FunkyUiState(
     val timelineLabel: String = "Clip Timeline",
     val audioEnergyPoints: List<ReplayRanker.HeatmapPoint> = emptyList(),
 
-    // AI Providers (local-only, never committed to GitHub)
+    // AI Providers & Editable Prompt Template (local-only, never committed to GitHub)
     val aiProviders: List<AiProviderConfig> = emptyList(),
+    val promptTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
     val fetchedModels: List<String> = emptyList(),
     val isFetchingModels: Boolean = false,
     val aiModelFetchMessage: String? = null,
+
+    // In-App Update Checker
+    val isCheckingUpdate: Boolean = false,
+    val updateCheckMessage: String? = null,
+    val updateDownloadUrl: String? = null,
 
     // Diagnostics & Storage
     val freeStorageBytes: Long = 0L,
@@ -132,7 +145,11 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 aiProviders = AiProviderStore.loadProviders(ctx),
                 useAiViralScoring = AiProviderStore.isAiScoringEnabled(ctx),
-                useAudioEnergyFallback = AiProviderStore.isAudioEnergyEnabled(ctx)
+                useAudioEnergyFallback = AiProviderStore.isAudioEnergyEnabled(ctx),
+                useCommentMining = AiProviderStore.isCommentMiningEnabled(ctx),
+                useFullTranscriptScan = AiProviderStore.isFullTranscriptScanEnabled(ctx),
+                viralStyle = AiProviderStore.getViralStyle(ctx),
+                promptTemplate = AiProviderStore.getPromptTemplate(ctx)
             )
         }
         val restored = DownloadForegroundService.restoreSavedQueue(ctx)
@@ -310,9 +327,69 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(useAudioEnergyFallback = enabled) }
     }
 
+    fun onUseCommentMiningChanged(enabled: Boolean) {
+        AiProviderStore.setCommentMiningEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(useCommentMining = enabled) }
+    }
+
+    fun onUseFullTranscriptScanChanged(enabled: Boolean) {
+        AiProviderStore.setFullTranscriptScanEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(useFullTranscriptScan = enabled) }
+    }
+
     fun onUseAiViralScoringChanged(enabled: Boolean) {
         AiProviderStore.setAiScoringEnabled(getApplication(), enabled)
         _uiState.update { it.copy(useAiViralScoring = enabled) }
+    }
+
+    fun onViralStyleChanged(style: ViralStylePreset) {
+        AiProviderStore.setViralStyle(getApplication(), style)
+        _uiState.update { it.copy(viralStyle = style) }
+    }
+
+    fun onSavePromptTemplate(template: String) {
+        val cleaned = template.trim().ifBlank { AiProviderStore.DEFAULT_PROMPT_TEMPLATE }
+        AiProviderStore.setPromptTemplate(getApplication(), cleaned)
+        _uiState.update { it.copy(promptTemplate = cleaned) }
+    }
+
+    fun checkForAppUpdate() {
+        if (_uiState.value.isCheckingUpdate) return
+        _uiState.update {
+            it.copy(
+                isCheckingUpdate = true,
+                updateCheckMessage = "Checking GitHub for updates...",
+                updateDownloadUrl = null
+            )
+        }
+        viewModelScope.launch {
+            val res = AppUpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
+            res.fold(
+                onSuccess = { info ->
+                    val msg = if (info.hasUpdate) {
+                        "Update available: v${info.latestVersion}"
+                    } else {
+                        "You're on the latest version (v${BuildConfig.VERSION_NAME})."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateCheckMessage = msg,
+                            updateDownloadUrl = info.apkDownloadUrl ?: info.releaseUrl
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateCheckMessage = "Check failed: ${err.message ?: "Offline"}",
+                            updateDownloadUrl = AppUpdateChecker.ACTIONS_FALLBACK_URL
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun fetchModelsForProvider(baseUrl: String, apiKey: String) {
@@ -385,16 +462,13 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             ClipValidator.MAX_CLIP_SECONDS
         )
         val shouldRunAudioFallback = !meta.hasReplayData && state.useAudioEnergyFallback
+        val shouldRunComments = state.useCommentMining
         val shouldRunAi = state.useAiViralScoring && state.activeAiProviderCount > 0
 
         _uiState.update {
             it.copy(
                 isAnalyzingClips = true,
-                analysisStatusMessage = when {
-                    shouldRunAudioFallback -> "Analyzing audio energy (no heatmap)..."
-                    shouldRunAi -> "Scoring viral moments with AI..."
-                    else -> "Generating clips..."
-                }
+                analysisStatusMessage = "Analyzing viral signals..."
             )
         }
 
@@ -403,10 +477,11 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             var energyPoints: List<ReplayRanker.HeatmapPoint> = emptyList()
             var usedAudioEnergy = false
 
-            // Step 1: Pre-filter candidate windows using Heatmap or Audio Energy Fallback
-            val activeSignal: List<ReplayRanker.HeatmapPoint> = if (meta.hasReplayData) {
+            // Step 1: Base signal (YouTube heatmap OR FFmpeg audio-energy fallback)
+            val baseSignal: List<ReplayRanker.HeatmapPoint> = if (meta.hasReplayData) {
                 meta.heatmap
             } else if (shouldRunAudioFallback) {
+                _uiState.update { it.copy(analysisStatusMessage = "Analyzing audio energy (no heatmap)...") }
                 val res = YouTubeRepository.analyzeAudioEnergyFallback(ctx, meta)
                 val pts = res.getOrNull().orEmpty()
                 if (pts.isNotEmpty()) {
@@ -418,10 +493,29 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 emptyList()
             }
 
+            // Step 2: Mine viewer-comment timestamps (0 tokens)
+            val commentMoments = if (shouldRunComments) {
+                _uiState.update { it.copy(analysisStatusMessage = "Mining top comment timestamps...") }
+                YouTubeRepository.fetchCommentMoments(ctx, meta)
+            } else emptyList()
+            val commentPoints = CommentTimestampMiner.toHeatmapPoints(
+                moments = commentMoments,
+                videoDurationSeconds = meta.durationSeconds,
+                clipLengthSeconds = length
+            )
+            val mergedSignal = CommentTimestampMiner.mergeSignals(
+                base = baseSignal,
+                commentBoost = commentPoints,
+                videoDurationSeconds = meta.durationSeconds
+            )
+            val displayTimeline = if (energyPoints.isNotEmpty() || !meta.hasReplayData) {
+                mergedSignal
+            } else emptyList()
+
             val candidatePoolCount = if (shouldRunAi) (requested * 2).coerceIn(requested, 12) else requested
-            val ranking = if (activeSignal.isNotEmpty()) {
+            val ranking = if (mergedSignal.isNotEmpty()) {
                 ReplayRanker.rankTopWindows(
-                    heatmap = activeSignal,
+                    heatmap = mergedSignal,
                     videoDurationSeconds = meta.durationSeconds,
                     requestedCount = candidatePoolCount,
                     clipLengthSeconds = length
@@ -434,43 +528,75 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
 
+            val commentHitSet = commentMoments.take(15).map { it.timestampSeconds }.toSet()
+            fun overlapsCommentPeak(s: Long, e: Long): Boolean =
+                commentHitSet.any { ts -> ts in (s - 5L)..(e + 5L) }
+
             var notice: String? = when {
+                meta.hasReplayData && commentMoments.isNotEmpty() ->
+                    "Heatmap + ${commentMoments.size} comment timestamp boosts."
                 meta.hasReplayData -> "Ranked from YouTube Most Replayed heatmap."
-                usedAudioEnergy -> "Ranked from FFmpeg audio-energy peaks (no heatmap)."
-                else -> "Even starter windows (no heatmap)."
+                usedAudioEnergy && commentMoments.isNotEmpty() ->
+                    "Audio energy + ${commentMoments.size} comment timestamp boosts."
+                usedAudioEnergy -> "Ranked from FFmpeg audio-energy peaks."
+                commentMoments.isNotEmpty() -> "Ranked from ${commentMoments.size} comment timestamps."
+                else -> "Even starter windows (no signals found)."
             }
-            var timelineLabel = when {
+            val timelineLabel = when {
+                meta.hasReplayData && commentMoments.isNotEmpty() -> "Most Replayed + Comments Timeline"
                 meta.hasReplayData -> "Most Replayed Timeline"
                 usedAudioEnergy -> "Audio Energy Timeline"
+                commentMoments.isNotEmpty() -> "Comment Timestamps Timeline"
                 else -> "Clip Timeline"
             }
 
-            // Step 2: Optional low-token AI viral scoring over candidate windows
+            // Step 3: Optional AI viral scoring (Full Transcript compact scan OR Candidate windows)
             var generatedClips: List<ClipDraft>? = null
             if (shouldRunAi && ranking.windows.isNotEmpty()) {
-                _uiState.update { it.copy(analysisStatusMessage = "Fetching captions & scoring with AI...") }
+                _uiState.update { it.copy(analysisStatusMessage = "Fetching captions & scoring (${state.viralStyle.label})...") }
                 val rawSrt = YouTubeRepository.fetchCaptionsRaw(ctx, meta)
-                val candidates = ranking.windows.mapIndexed { idx, w ->
-                    val snippet = if (!rawSrt.isNullOrBlank()) {
-                        SrtHelper.extractWindowText(rawSrt, w.startSeconds, w.endSeconds)
-                    } else ""
-                    ViralScorer.CandidateWindow(
-                        index = idx + 1,
-                        startSeconds = w.startSeconds,
-                        endSeconds = w.endSeconds,
-                        signalScore = w.averageScore,
-                        transcriptSnippet = snippet
+                val compactFull = if (state.useFullTranscriptScan && !rawSrt.isNullOrBlank()) {
+                    SrtHelper.buildCompactTranscript(rawSrt, bucketSeconds = 15L, maxChars = 6000)
+                } else ""
+
+                val aiRes = if (compactFull.isNotBlank()) {
+                    val hints = commentMoments.take(6).joinToString(", ") { "${it.timestampSeconds}s" }
+                    ViralScorer.scoreFullTranscriptWithFailover(
+                        providers = state.aiProviders,
+                        videoTitle = meta.title,
+                        videoDurationSeconds = meta.durationSeconds,
+                        compactTranscript = compactFull,
+                        signalHints = hints,
+                        targetLengthSeconds = length,
+                        requestedCount = requested,
+                        style = state.viralStyle,
+                        customTemplate = state.promptTemplate
+                    )
+                } else {
+                    val candidates = ranking.windows.mapIndexed { idx, w ->
+                        val snippet = if (!rawSrt.isNullOrBlank()) {
+                            SrtHelper.extractWindowText(rawSrt, w.startSeconds, w.endSeconds)
+                        } else ""
+                        ViralScorer.CandidateWindow(
+                            index = idx + 1,
+                            startSeconds = w.startSeconds,
+                            endSeconds = w.endSeconds,
+                            signalScore = w.averageScore,
+                            transcriptSnippet = snippet
+                        )
+                    }
+                    ViralScorer.scoreWithFailover(
+                        providers = state.aiProviders,
+                        videoTitle = meta.title,
+                        videoDurationSeconds = meta.durationSeconds,
+                        candidates = candidates,
+                        targetLengthSeconds = length,
+                        requestedCount = requested,
+                        style = state.viralStyle,
+                        customTemplate = state.promptTemplate
                     )
                 }
 
-                val aiRes = ViralScorer.scoreWithFailover(
-                    providers = state.aiProviders,
-                    videoTitle = meta.title,
-                    videoDurationSeconds = meta.durationSeconds,
-                    candidates = candidates,
-                    targetLengthSeconds = length,
-                    requestedCount = requested
-                )
                 aiRes.fold(
                     onSuccess = { scored ->
                         generatedClips = scored.clips.take(requested).sortedBy { it.startSeconds }.mapIndexed { idx, c ->
@@ -481,13 +607,18 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                                 endSeconds = c.endSeconds,
                                 isPeakReplay = meta.hasReplayData,
                                 isAudioEnergyPeak = usedAudioEnergy,
+                                isCommentPeak = overlapsCommentPeak(c.startSeconds, c.endSeconds),
                                 viralScore = c.viralScore,
                                 viralReason = c.reason,
+                                hookTitle = c.hookTitle.ifBlank { null },
+                                hookScore = c.hookScore,
+                                emotionScore = c.emotionScore,
+                                clarityScore = c.clarityScore,
                                 cropPosition = state.defaultCropPosition
                             )
                         }
-                        notice = "AI viral scored via ${scored.providerUsed} (${scored.modelUsed})" +
-                            if (rawSrt.isNullOrBlank()) " — no captions found" else ""
+                        val modeLabel = if (scored.usedFullTranscript) "full transcript" else "candidates"
+                        notice = "AI ${state.viralStyle.label} ($modeLabel) via ${scored.providerUsed} (${scored.modelUsed})"
                     },
                     onFailure = { err ->
                         ErrorLogStore.append(ctx, "AI_VIRAL_SCORE", err.message.orEmpty())
@@ -504,6 +635,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                     endSeconds = window.endSeconds,
                     isPeakReplay = meta.hasReplayData && window.averageScore > 0.0,
                     isAudioEnergyPeak = usedAudioEnergy && window.averageScore > 0.0,
+                    isCommentPeak = overlapsCommentPeak(window.startSeconds, window.endSeconds),
                     avgReplayScore = window.averageScore,
                     cropPosition = state.defaultCropPosition
                 )
@@ -519,7 +651,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                     capacityWarning = ranking.capacityWarning,
                     listNotice = notice,
                     timelineLabel = timelineLabel,
-                    audioEnergyPoints = energyPoints,
+                    audioEnergyPoints = displayTimeline,
                     previousScreen = AppScreen.CLIP_SETTINGS,
                     currentScreen = AppScreen.CLIP_LIST
                 )
@@ -587,7 +719,8 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                     startSeconds = startSeconds.coerceAtLeast(0L),
                     endSeconds = endSeconds.coerceAtLeast(0L),
                     isPeakReplay = false,
-                    isAudioEnergyPeak = false
+                    isAudioEnergyPeak = false,
+                    isCommentPeak = false
                 )
             } else clip
         }
