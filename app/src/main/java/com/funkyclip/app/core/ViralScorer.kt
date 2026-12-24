@@ -36,6 +36,13 @@ object ViralScorer {
         val modelUsed: String
     )
 
+    private val modelIdRegex = Regex("\"id\"\\s*:\\s*\"([^\"]+)\"")
+    private val objectBlockRegex = Regex("\\{[^{}]*\\}")
+    private val startNumRegex = Regex("\"start\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)")
+    private val endNumRegex = Regex("\"end\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)")
+    private val scoreNumRegex = Regex("\"viral_score\"\\s*:\\s*([0-9]+)")
+    private val reasonStrRegex = Regex("\"reason\"\\s*:\\s*\"([^\"]*)\"")
+
     /**
      * Normalizes a user-entered base URL so `/models` and `/chat/completions` work
      * whether the user enters `https://api.deepseek.com` or `https://api.deepseek.com/v1`.
@@ -58,15 +65,16 @@ object ViralScorer {
         }
     }
 
+    /**
+     * Pure-JVM parser for OpenAI-compatible `/models` responses (avoids Android org.json stub issues in unit tests).
+     */
     fun parseModelsResponse(jsonBody: String): List<String> {
-        val root = JSONObject(jsonBody)
-        val data = root.optJSONArray("data") ?: return emptyList()
-        val ids = mutableListOf<String>()
-        for (i in 0 until data.length()) {
-            val id = data.optJSONObject(i)?.optString("id")?.trim().orEmpty()
-            if (id.isNotBlank()) ids.add(id)
-        }
-        return ids.distinct().sorted()
+        return modelIdRegex.findAll(jsonBody)
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+            .toList()
     }
 
     suspend fun fetchAvailableModels(
@@ -131,6 +139,9 @@ object ViralScorer {
         return sb.toString().trim()
     }
 
+    /**
+     * Pure-JVM parser for LLM viral scoring JSON arrays (supports markdown fences).
+     */
     fun parseViralScoreJson(
         rawContent: String,
         videoDurationSeconds: Long
@@ -143,27 +154,24 @@ object ViralScorer {
         val endIdx = stripped.lastIndexOf(']')
         if (startIdx < 0 || endIdx <= startIdx) return emptyList()
 
-        return try {
-            val arr = JSONArray(stripped.substring(startIdx, endIdx + 1))
-            val out = mutableListOf<ScoredClip>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                var s = obj.optLong("start", -1L)
-                var e = obj.optLong("end", -1L)
-                if (s < 0L || e <= s) continue
-                if (videoDurationSeconds > 0L) {
-                    s = s.coerceIn(0L, (videoDurationSeconds - ClipValidator.MIN_CLIP_SECONDS).coerceAtLeast(0L))
-                    e = e.coerceIn(s + ClipValidator.MIN_CLIP_SECONDS, videoDurationSeconds)
-                }
-                if (e - s < ClipValidator.MIN_CLIP_SECONDS) continue
-                val score = obj.optInt("viral_score", 70).coerceIn(0, 100)
-                val reason = obj.optString("reason").trim().take(80).ifBlank { "Strong hook" }
-                out.add(ScoredClip(s, e, score, reason))
+        val arraySlice = stripped.substring(startIdx, endIdx + 1)
+        val out = mutableListOf<ScoredClip>()
+        for (block in objectBlockRegex.findAll(arraySlice)) {
+            val obj = block.value
+            var s = startNumRegex.find(obj)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong() ?: -1L
+            var e = endNumRegex.find(obj)?.groupValues?.get(1)?.toDoubleOrNull()?.toLong() ?: -1L
+            if (s < 0L || e <= s) continue
+            if (videoDurationSeconds > 0L) {
+                s = s.coerceIn(0L, (videoDurationSeconds - ClipValidator.MIN_CLIP_SECONDS).coerceAtLeast(0L))
+                e = e.coerceIn(s + ClipValidator.MIN_CLIP_SECONDS, videoDurationSeconds)
             }
-            out.sortedByDescending { it.viralScore }
-        } catch (_: Exception) {
-            emptyList()
+            if (e - s < ClipValidator.MIN_CLIP_SECONDS) continue
+            val score = (scoreNumRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull() ?: 70).coerceIn(0, 100)
+            val reason = reasonStrRegex.find(obj)?.groupValues?.get(1)?.trim()?.take(80)
+                ?.ifBlank { "Strong hook" } ?: "Strong hook"
+            out.add(ScoredClip(s, e, score, reason))
         }
+        return out.sortedByDescending { it.viralScore }
     }
 
     suspend fun scoreWithFailover(
