@@ -346,7 +346,7 @@ private fun QueueClipCard(
                 ) {
                     StatusPill(text = "#${item.number}", accentColor = FunkyColors.Ember)
                     Text(
-                        text = "${TimeUtils.formatTimestamp(item.startSeconds)} → ${TimeUtils.formatTimestamp(item.endSeconds)}",
+                        text = "${TimeUtils.formatTimestamp(item.startSeconds)} - ${TimeUtils.formatTimestamp(item.endSeconds)}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = FunkyColors.TextPrimary,
