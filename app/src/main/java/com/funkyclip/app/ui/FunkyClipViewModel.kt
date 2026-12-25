@@ -1,6 +1,7 @@
 package com.funkyclip.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -88,6 +89,7 @@ data class FunkyUiState(
     val updateCheckMessage: String? = null,
     val updateDownloadUrl: String? = null,
     val updateApkDirectUrl: String? = null,
+    val downloadedUpdatePath: String? = null,
     val freeStorageBytes: Long = 0L,
     val tempStorageBytes: Long = 0L,
     val ytDlpVersion: String = "Checking...",
@@ -299,8 +301,9 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             AppUpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME).fold(
                 onSuccess = { info ->
+                        val cached = if (info.hasUpdate) AppUpdateChecker.getCachedApkIfValid(getApplication<Application>()) else null
                     val msg = if (info.hasUpdate) {
-                        if (info.apkDownloadUrl != null) "Update available: v${info.latestVersion} (ready to install in-app)"
+                        if (cached != null) "Update v${info.latestVersion} already downloaded — tap Install Update." else if (info.apkDownloadUrl != null) "Update available: v${info.latestVersion} (ready to install in-app)"
                         else "Update available: v${info.latestVersion} (open GitHub Releases)"
                     } else "You're on the latest version (v${BuildConfig.VERSION_NAME})."
                     _uiState.update {
@@ -309,7 +312,8 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                             updateHasNewer = info.hasUpdate,
                             updateCheckMessage = msg,
                             updateDownloadUrl = info.releaseUrl,
-                            updateApkDirectUrl = info.apkDownloadUrl
+                            updateApkDirectUrl = info.apkDownloadUrl,
+                                downloadedUpdatePath = cached?.absolutePath
                         )
                     }
                 },
@@ -328,19 +332,35 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun downloadAndInstallUpdate() {
+    fun downloadAndInstallUpdate(launchContext: Context? = null) {
+        val ctx = launchContext ?: getApplication<Application>()
+        val existing = AppUpdateChecker.getCachedApkIfValid(getApplication<Application>())
+        if (existing != null) {
+            _uiState.update { it.copy(downloadedUpdatePath = existing.absolutePath) }
+            val launchRes = AppUpdateChecker.launchApkInstaller(ctx, existing)
+            launchRes.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(updateCheckMessage = "Installer opened — tap Install to finish updating.") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(updateCheckMessage = err.message ?: "Tap Install to finish updating.") }
+                }
+            )
+            return
+        }
         val apkUrl = _uiState.value.updateApkDirectUrl ?: return
         if (_uiState.value.isDownloadingUpdate) return
         _uiState.update { it.copy(isDownloadingUpdate = true, updateDownloadPercent = 0, updateCheckMessage = "Downloading update (0%)...") }
         viewModelScope.launch {
-            val ctx = getApplication<Application>()
+           
             val dl = AppUpdateChecker.downloadApkToCache(ctx, apkUrl) { pct ->
                 _uiState.update { it.copy(updateDownloadPercent = pct, updateCheckMessage = "Downloading update ($pct%)...") }
             }
             dl.fold(
                 onSuccess = { file ->
-                    _uiState.update { it.copy(isDownloadingUpdate = false, updateDownloadPercent = 100, updateCheckMessage = "Launching Android installer...") }
+                    _uiState.update { it.copy(isDownloadingUpdate = false, updateDownloadPercent = 100, downloadedUpdatePath = file.absolutePath, updateCheckMessage = "Launching Android installer...") }
                     val launchRes = AppUpdateChecker.launchApkInstaller(ctx, file)
+                    launchRes.onSuccess { _uiState.update { it.copy(updateCheckMessage = "Installer opened — tap Install to finish updating.") } }
                     launchRes.onFailure { err ->
                         _uiState.update { it.copy(updateCheckMessage = err.message ?: "Tap Install to finish updating.") }
                     }
