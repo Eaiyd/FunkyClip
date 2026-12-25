@@ -38,7 +38,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "FunkyClip v1.3.0: comment mining, full-transcript AI scan, hook titles, style presets, prompt editor, update checker"
+              git commit -m "FunkyClip v1.4.0: in-app updater, FC logo, locked heatmap peaks, parallel chunked AI scan, two-pass critic, sentence snap, dead-air, multi-lang captions, taste memory"
               git push origin HEAD
             fi
           fi
@@ -83,6 +83,17 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: funkyclip-v1.3.0-debug-apk
+          name: funkyclip-v1.4.0-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
+      - name: Publish GitHub Release
+        if: success() && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.4.0
+          name: FunkyClip v1.4.0
+          files: app/build/outputs/apk/debug/*.apk
+          body: |
+            FunkyClip v1.4.0 release with in-app self-updater, new FC vector logo, locked top heatmap peaks, parallel chunked AI scan, two-pass critic, sentence-boundary snapping, dead-air detection, multi-language captions, tap-to-clip heatmap timeline, and local Taste Memory.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
