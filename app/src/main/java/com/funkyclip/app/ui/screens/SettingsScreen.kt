@@ -248,7 +248,7 @@ fun SettingsScreen(
                         }
                         if (state.updateHasNewer && !state.updateApkDirectUrl.isNullOrBlank()) {
                             Button(onClick = onDownloadInstallUpdate, enabled = !state.isDownloadingUpdate, shape = RoundedCornerShape(999.dp), colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.Ember, contentColor = Color.White)) {
-                                Text(if (state.isDownloadingUpdate) "${state.updateDownloadPercent}%" else "Download & Install")
+                                Text(if (state.isDownloadingUpdate) "${state.updateDownloadPercent}%" else if (state.downloadedUpdatePath != null) "Install Update" else "Download & Install")
                             }
                         } else if (!state.updateDownloadUrl.isNullOrBlank()) {
                             Button(onClick = { onOpenUrl(state.updateDownloadUrl) }, shape = RoundedCornerShape(999.dp), colors = ButtonDefaults.buttonColors(containerColor = FunkyColors.SurfaceVariant, contentColor = FunkyColors.TextPrimary)) {
