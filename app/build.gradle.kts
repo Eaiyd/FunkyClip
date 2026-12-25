@@ -6,30 +6,38 @@ plugins {
 
 android {
     namespace = "com.funkyclip.app"
-    compileSdk = 35
-
-    defaultConfig {
-        applicationId = "com.funkyclip.app"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 10
-        versionName = "1.4.3"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    signingConfigs {
+        create("persistent") {
+            val keystorePath = System.getenv("KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
+        val keystorePath = System.getenv("KEYSTORE_PATH")
+        val hasKeystore = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
+        debug {
+            isDebuggable = true
+            if (hasKeystore) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
+        }
+    }
         debug {
             isDebuggable = true
         }
