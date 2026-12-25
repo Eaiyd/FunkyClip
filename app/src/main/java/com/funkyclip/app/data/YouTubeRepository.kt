@@ -390,19 +390,20 @@ object YouTubeRepository {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--extractor-args", "youtube:skip=translated_subs")
-                addOption("--sleep-subtitles", "1")
+                addOption("--sleep-subtitles", "3")
+                addOption("--sleep-requests", "1")
                 addOption("--skip-download")
-                addOption("--write-auto-sub")
-                addOption("--write-sub")
+                addOption("--ignore-errors")
+                addOption("--write-subs")
                 addOption("--sub-lang", language.ytDlpArg)
                 addOption("--sub-format", "srt")
                 addOption("--convert-subs", "srt")
                 addOption("--socket-timeout", "15")
                 addOption("-o", File(subDir, "captions.%(ext)s").absolutePath)
             }
-            YoutubeDL.getInstance().execute(request, processId = ACTIVE_PROCESS_ID)
-            val srtFile = subDir.listFiles()?.firstOrNull { it.isFile && it.extension.equals("srt", ignoreCase = true) && it.length() > 0L }
-            if (srtFile != null) cachedSubtitleFile = key to srtFile
+            try { YoutubeDL.getInstance().execute(request, processId = ACTIVE_PROCESS_ID) } catch (e: Exception) { ErrorLogStore.append(context, "SUBTITLES", "Manual captions skipped: ${e.message}") }
+            var srtFile = subDir.listFiles()?.firstOrNull { it.isFile && (it.extension.equals("srt", ignoreCase = true) || it.extension.equals("vtt", ignoreCase = true)) && it.length() > 0L }
+            if (srtFile == null) { onProgress(3, null, null, "Fetching auto captions (${language.label})..."); val autoRequest = YoutubeDLRequest(metadata.canonicalUrl).apply { addOption("--no-playlist"); addOption("--no-warnings"); addOption("--extractor-args", "youtube:skip=translated_subs"); addOption("--sleep-subtitles", "5"); addOption("--sleep-requests", "1"); addOption("--skip-download"); addOption("--ignore-errors"); addOption("--write-auto-subs"); addOption("--sub-langs", ".*-orig"); addOption("--sub-format", "srt"); addOption("--convert-subs", "srt"); addOption("--socket-timeout", "15"); addOption("-o", File(subDir, "captions.%(ext)s").absolutePath) }; try { YoutubeDL.getInstance().execute(autoRequest, processId = ACTIVE_PROCESS_ID) } catch (e: Exception) { ErrorLogStore.append(context, "SUBTITLES", "Auto captions skipped: ${e.message}") }; srtFile = subDir.listFiles()?.firstOrNull { it.isFile && (it.extension.equals("srt", ignoreCase = true) || it.extension.equals("vtt", ignoreCase = true)) && it.length() > 0L } }; if (srtFile != null) cachedSubtitleFile = key to srtFile
             srtFile
         } catch (e: Exception) {
             ErrorLogStore.append(context, "SUBTITLES", "Skipping captions: ${e.message}")
