@@ -21,6 +21,12 @@ enum class DownloadMode(val label: String, val subtitle: String) {
     DOWNLOAD_ONCE("Download Once", "Downloads source once, slices all clips locally")
 }
 
+data class ChapterItem(
+    val title: String,
+    val startSeconds: Long,
+    val endSeconds: Long
+)
+
 data class VideoMetadata(
     val videoId: String,
     val canonicalUrl: String,
@@ -28,7 +34,8 @@ data class VideoMetadata(
     val channelName: String,
     val thumbnailUrl: String?,
     val durationSeconds: Long,
-    val heatmap: List<ReplayRanker.HeatmapPoint> = emptyList()
+    val heatmap: List<ReplayRanker.HeatmapPoint> = emptyList(),
+    val chapters: List<ChapterItem> = emptyList()
 ) {
     val hasReplayData: Boolean get() = heatmap.isNotEmpty()
 }
@@ -39,6 +46,7 @@ data class ClipDraft(
     val startSeconds: Long,
     val endSeconds: Long,
     val isPeakReplay: Boolean = false,
+    val isLockedHeatmapPeak: Boolean = false,
     val avgReplayScore: Double = 0.0,
     val cropPosition: Float = 0.5f,
     val viralScore: Int? = null,
@@ -48,7 +56,10 @@ data class ClipDraft(
     val hookTitle: String? = null,
     val hookScore: Int? = null,
     val emotionScore: Int? = null,
-    val clarityScore: Int? = null
+    val clarityScore: Int? = null,
+    val needsContext: Boolean = false,
+    val deadAirRatio: Float? = null,
+    val feedbackVote: Int = 0
 ) {
     val durationSeconds: Long get() = (endSeconds - startSeconds).coerceAtLeast(0L)
 }

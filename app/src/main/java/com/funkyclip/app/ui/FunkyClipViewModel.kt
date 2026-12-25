@@ -8,6 +8,8 @@ import com.funkyclip.app.BuildConfig
 import com.funkyclip.app.core.AiProviderConfig
 import com.funkyclip.app.core.AiProviderStore
 import com.funkyclip.app.core.AppUpdateChecker
+import com.funkyclip.app.core.CaptionLanguage
+import com.funkyclip.app.core.ClipSignalsAnalyzer
 import com.funkyclip.app.core.ClipValidator
 import com.funkyclip.app.core.CommentTimestampMiner
 import com.funkyclip.app.core.ErrorClassifier
@@ -16,6 +18,7 @@ import com.funkyclip.app.core.PrefsStore
 import com.funkyclip.app.core.ReplayRanker
 import com.funkyclip.app.core.SrtHelper
 import com.funkyclip.app.core.StorageHelper
+import com.funkyclip.app.core.TasteMemoryStore
 import com.funkyclip.app.core.ViralScorer
 import com.funkyclip.app.core.ViralStylePreset
 import com.funkyclip.app.core.YouTubeUrlValidator
@@ -28,6 +31,8 @@ import com.funkyclip.app.data.ResolutionOption
 import com.funkyclip.app.data.VideoMetadata
 import com.funkyclip.app.data.YouTubeRepository
 import com.funkyclip.app.service.DownloadForegroundService
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,52 +43,51 @@ import java.util.UUID
 data class FunkyUiState(
     val currentScreen: AppScreen = AppScreen.HOME,
     val previousScreen: AppScreen = AppScreen.HOME,
-
-    // Screen 1: Home
     val urlInput: String = "",
     val urlError: String? = null,
     val isFetching: Boolean = false,
     val fetchError: ErrorClassifier.ClassifiedError? = null,
     val videoMetadata: VideoMetadata? = null,
     val sharedBannerText: String? = null,
-
-    // Screen 2: Clip Settings
-    val clipCountInput: String = "3",
-    val targetLengthSeconds: Long = 30L,
+    val clipCountInput: String = "5",
+    val targetLengthSeconds: Long = 35L,
     val aspectRatio: AspectRatioOption = AspectRatioOption.ORIGINAL_16_9,
     val resolution: ResolutionOption = ResolutionOption.P720,
     val downloadMode: DownloadMode = DownloadMode.AUTO,
     val defaultCropPosition: Float = 0.5f,
     val includeCaptions: Boolean = false,
+    val captionLanguage: CaptionLanguage = CaptionLanguage.AUTO,
     val useAudioEnergyFallback: Boolean = true,
     val useCommentMining: Boolean = true,
     val useFullTranscriptScan: Boolean = true,
     val useAiViralScoring: Boolean = true,
+    val lockHeatmapPeaks: Boolean = true,
+    val twoPassCriticEnabled: Boolean = true,
+    val sentenceSnapEnabled: Boolean = true,
+    val deadAirCheckEnabled: Boolean = true,
+    val qualityFloorBestOnly: Boolean = false,
     val viralStyle: ViralStylePreset = ViralStylePreset.BALANCED,
     val isAnalyzingClips: Boolean = false,
     val analysisStatusMessage: String? = null,
-
-    // Screen 3: Clip List
     val clips: List<ClipDraft> = emptyList(),
     val clipErrors: Map<String, String> = emptyMap(),
     val capacityWarning: String? = null,
     val listNotice: String? = null,
     val timelineLabel: String = "Clip Timeline",
     val audioEnergyPoints: List<ReplayRanker.HeatmapPoint> = emptyList(),
-
-    // AI Providers & Editable Prompt Template (local-only, never committed to GitHub)
     val aiProviders: List<AiProviderConfig> = emptyList(),
     val promptTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
     val fetchedModels: List<String> = emptyList(),
     val isFetchingModels: Boolean = false,
     val aiModelFetchMessage: String? = null,
-
-    // In-App Update Checker
+    val tasteMemoryCount: Int = 0,
     val isCheckingUpdate: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadPercent: Int = 0,
+    val updateHasNewer: Boolean = false,
     val updateCheckMessage: String? = null,
     val updateDownloadUrl: String? = null,
-
-    // Diagnostics & Storage
+    val updateApkDirectUrl: String? = null,
     val freeStorageBytes: Long = 0L,
     val tempStorageBytes: Long = 0L,
     val ytDlpVersion: String = "Checking...",
@@ -94,49 +98,27 @@ data class FunkyUiState(
     val deviceAbi: String = Build.SUPPORTED_ABIS.joinToString(", ").ifBlank { "unknown" },
     val androidVersionLabel: String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 ) {
-    val isUrlValid: Boolean
-        get() = YouTubeUrlValidator.isValid(urlInput)
-
-    val requestedClipCount: Int
-        get() = clipCountInput.toIntOrNull()?.coerceAtLeast(1) ?: 0
-
-    val activeAiProviderCount: Int
-        get() = aiProviders.count { it.enabled && it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
+    val isUrlValid: Boolean get() = YouTubeUrlValidator.isValid(urlInput)
+    val requestedClipCount: Int get() = clipCountInput.toIntOrNull()?.coerceAtLeast(1) ?: 0
+    val activeAiProviderCount: Int get() = aiProviders.count { it.enabled && it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
 
     val previewCapacityWarning: String?
         get() {
             val meta = videoMetadata ?: return null
             if (requestedClipCount <= 0) return null
             val maxFit = ReplayRanker.maxClipsThatFit(meta.durationSeconds, targetLengthSeconds)
-            return ReplayRanker.buildCapacityWarning(
-                requestedCount = requestedClipCount,
-                actualCount = maxFit,
-                clipLengthSeconds = targetLengthSeconds,
-                videoDurationSeconds = meta.durationSeconds
-            )
+            return ReplayRanker.buildCapacityWarning(requestedClipCount, maxFit, targetLengthSeconds, meta.durationSeconds)
         }
 
-    val totalClipDurationSeconds: Long
-        get() = clips.sumOf { it.durationSeconds }
-
-    val estimatedTotalSizeMb: Long
-        get() = clips.sumOf {
-            ClipValidator.estimateSizeMb(
-                it.durationSeconds,
-                aspectRatio.isVerticalCrop,
-                resolution.maxHeight
-            )
-        }
-
-    val canDownloadAll: Boolean
-        get() = clips.isNotEmpty() && clipErrors.isEmpty()
+    val totalClipDurationSeconds: Long get() = clips.sumOf { it.durationSeconds }
+    val estimatedTotalSizeMb: Long get() = clips.sumOf { ClipValidator.estimateSizeMb(it.durationSeconds, aspectRatio.isVerticalCrop, resolution.maxHeight) }
+    val canDownloadAll: Boolean get() = clips.isNotEmpty() && clipErrors.isEmpty()
 }
 
 class FunkyClipViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(FunkyUiState())
     val uiState: StateFlow<FunkyUiState> = _uiState.asStateFlow()
-
     val queueState: StateFlow<QueueProgressState> = DownloadForegroundService.queueState
 
     init {
@@ -148,8 +130,15 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 useAudioEnergyFallback = AiProviderStore.isAudioEnergyEnabled(ctx),
                 useCommentMining = AiProviderStore.isCommentMiningEnabled(ctx),
                 useFullTranscriptScan = AiProviderStore.isFullTranscriptScanEnabled(ctx),
+                lockHeatmapPeaks = AiProviderStore.isLockHeatmapPeaksEnabled(ctx),
+                twoPassCriticEnabled = AiProviderStore.isTwoPassCriticEnabled(ctx),
+                sentenceSnapEnabled = AiProviderStore.isSentenceSnapEnabled(ctx),
+                deadAirCheckEnabled = AiProviderStore.isDeadAirCheckEnabled(ctx),
+                qualityFloorBestOnly = AiProviderStore.isQualityFloorEnabled(ctx),
+                captionLanguage = AiProviderStore.getCaptionLanguage(ctx),
                 viralStyle = AiProviderStore.getViralStyle(ctx),
-                promptTemplate = AiProviderStore.getPromptTemplate(ctx)
+                promptTemplate = AiProviderStore.getPromptTemplate(ctx),
+                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx)
             )
         }
         val restored = DownloadForegroundService.restoreSavedQueue(ctx)
@@ -166,13 +155,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
     fun onSharedTextReceived(sharedText: String) {
         val extracted = YouTubeUrlValidator.extractFirstYouTubeUrl(sharedText) ?: return
         _uiState.update {
-            it.copy(
-                currentScreen = AppScreen.HOME,
-                urlInput = extracted,
-                urlError = null,
-                fetchError = null,
-                sharedBannerText = "Link received from YouTube — fetching details..."
-            )
+            it.copy(currentScreen = AppScreen.HOME, urlInput = extracted, urlError = null, fetchError = null, sharedBannerText = "Link received from YouTube — fetching details...")
         }
         fetchVideo()
     }
@@ -184,29 +167,12 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             !YouTubeUrlValidator.isValid(trimmed) -> "Enter a valid YouTube or youtu.be link."
             else -> null
         }
-        _uiState.update {
-            it.copy(
-                urlInput = value,
-                urlError = error,
-                fetchError = null,
-                sharedBannerText = null
-            )
-        }
+        _uiState.update { it.copy(urlInput = value, urlError = error, fetchError = null, sharedBannerText = null) }
     }
 
     fun clearUrl() {
         _uiState.update {
-            it.copy(
-                urlInput = "",
-                urlError = null,
-                fetchError = null,
-                videoMetadata = null,
-                sharedBannerText = null,
-                clips = emptyList(),
-                clipErrors = emptyMap(),
-                capacityWarning = null,
-                audioEnergyPoints = emptyList()
-            )
+            it.copy(urlInput = "", urlError = null, fetchError = null, videoMetadata = null, sharedBannerText = null, clips = emptyList(), clipErrors = emptyMap(), capacityWarning = null, audioEnergyPoints = emptyList())
         }
     }
 
@@ -216,54 +182,23 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(urlError = "Enter a valid YouTube or youtu.be link.") }
             return
         }
-
         _uiState.update {
-            it.copy(
-                isFetching = true,
-                fetchError = null,
-                urlError = null,
-                videoMetadata = null,
-                clips = emptyList(),
-                clipErrors = emptyMap(),
-                capacityWarning = null,
-                audioEnergyPoints = emptyList()
-            )
+            it.copy(isFetching = true, fetchError = null, urlError = null, videoMetadata = null, clips = emptyList(), clipErrors = emptyMap(), capacityWarning = null, audioEnergyPoints = emptyList())
         }
-
         viewModelScope.launch {
             launch {
                 val quick = YouTubeRepository.fetchQuickPreview(rawUrl)
                 if (quick != null) {
-                    _uiState.update { cur ->
-                        if (cur.isFetching && cur.videoMetadata == null && cur.urlInput.trim() == rawUrl) {
-                            cur.copy(videoMetadata = quick)
-                        } else cur
-                    }
+                    _uiState.update { cur -> if (cur.isFetching && cur.videoMetadata == null && cur.urlInput.trim() == rawUrl) cur.copy(videoMetadata = quick) else cur }
                 }
             }
-            val result = YouTubeRepository.fetchVideoMetadata(getApplication(), rawUrl)
-            result.fold(
+            YouTubeRepository.fetchVideoMetadata(getApplication(), rawUrl).fold(
                 onSuccess = { meta ->
-                    _uiState.update {
-                        it.copy(
-                            isFetching = false,
-                            videoMetadata = meta,
-                            sharedBannerText = null
-                        )
-                    }
+                    _uiState.update { it.copy(isFetching = false, videoMetadata = meta, sharedBannerText = null) }
                     refreshDiagnostics()
                 },
-                onFailure = { throwable ->
-                    val classified = ErrorClassifier.classify(
-                        throwable.message ?: "Failed to fetch video info."
-                    )
-                    _uiState.update {
-                        it.copy(
-                            isFetching = false,
-                            fetchError = classified,
-                            sharedBannerText = null
-                        )
-                    }
+                onFailure = { err ->
+                    _uiState.update { it.copy(isFetching = false, fetchError = ErrorClassifier.classify(err.message ?: "Failed to fetch video info."), sharedBannerText = null) }
                     refreshDiagnostics()
                 }
             )
@@ -272,110 +207,109 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openClipSettings() {
         if (_uiState.value.videoMetadata != null) {
-            _uiState.update {
-                it.copy(
-                    previousScreen = it.currentScreen,
-                    currentScreen = AppScreen.CLIP_SETTINGS,
-                    analysisStatusMessage = null
-                )
-            }
+            _uiState.update { it.copy(previousScreen = it.currentScreen, currentScreen = AppScreen.CLIP_SETTINGS, analysisStatusMessage = null) }
             refreshDiagnostics()
         }
     }
 
-    fun onClipCountChanged(raw: String) {
-        val digitsOnly = raw.filter { it.isDigit() }
-        _uiState.update { it.copy(clipCountInput = digitsOnly) }
-    }
-
-    fun onTargetLengthChanged(seconds: Long) {
-        val clamped = seconds.coerceIn(
-            ClipValidator.MIN_CLIP_SECONDS,
-            ClipValidator.MAX_CLIP_SECONDS
-        )
-        _uiState.update { it.copy(targetLengthSeconds = clamped) }
-    }
-
-    fun onAspectRatioChanged(option: AspectRatioOption) {
-        _uiState.update { it.copy(aspectRatio = option) }
-    }
-
-    fun onResolutionChanged(option: ResolutionOption) {
-        _uiState.update { it.copy(resolution = option) }
-    }
-
-    fun onDownloadModeChanged(mode: DownloadMode) {
-        _uiState.update { it.copy(downloadMode = mode) }
-    }
-
+    fun onClipCountChanged(raw: String) = _uiState.update { it.copy(clipCountInput = raw.filter { ch -> ch.isDigit() }) }
+    fun onTargetLengthChanged(seconds: Long) = _uiState.update { it.copy(targetLengthSeconds = seconds.coerceIn(ClipValidator.MIN_CLIP_SECONDS, ClipValidator.MAX_CLIP_SECONDS)) }
+    fun onAspectRatioChanged(option: AspectRatioOption) = _uiState.update { it.copy(aspectRatio = option) }
+    fun onResolutionChanged(option: ResolutionOption) = _uiState.update { it.copy(resolution = option) }
+    fun onDownloadModeChanged(mode: DownloadMode) = _uiState.update { it.copy(downloadMode = mode) }
     fun onDefaultCropPositionChanged(position: Float) {
         val clamped = position.coerceIn(0f, 1f)
-        _uiState.update { state ->
-            state.copy(
-                defaultCropPosition = clamped,
-                clips = state.clips.map { it.copy(cropPosition = clamped) }
-            )
-        }
+        _uiState.update { st -> st.copy(defaultCropPosition = clamped, clips = st.clips.map { it.copy(cropPosition = clamped) }) }
     }
-
-    fun onIncludeCaptionsChanged(enabled: Boolean) {
-        _uiState.update { it.copy(includeCaptions = enabled) }
+    fun onIncludeCaptionsChanged(enabled: Boolean) = _uiState.update { it.copy(includeCaptions = enabled) }
+    fun onCaptionLanguageChanged(lang: CaptionLanguage) {
+        AiProviderStore.setCaptionLanguage(getApplication(), lang)
+        _uiState.update { it.copy(captionLanguage = lang) }
     }
-
     fun onUseAudioEnergyFallbackChanged(enabled: Boolean) {
         AiProviderStore.setAudioEnergyEnabled(getApplication(), enabled)
         _uiState.update { it.copy(useAudioEnergyFallback = enabled) }
     }
-
     fun onUseCommentMiningChanged(enabled: Boolean) {
         AiProviderStore.setCommentMiningEnabled(getApplication(), enabled)
         _uiState.update { it.copy(useCommentMining = enabled) }
     }
-
     fun onUseFullTranscriptScanChanged(enabled: Boolean) {
         AiProviderStore.setFullTranscriptScanEnabled(getApplication(), enabled)
         _uiState.update { it.copy(useFullTranscriptScan = enabled) }
     }
-
     fun onUseAiViralScoringChanged(enabled: Boolean) {
         AiProviderStore.setAiScoringEnabled(getApplication(), enabled)
         _uiState.update { it.copy(useAiViralScoring = enabled) }
     }
-
+    fun onLockHeatmapPeaksChanged(enabled: Boolean) {
+        AiProviderStore.setLockHeatmapPeaksEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(lockHeatmapPeaks = enabled) }
+    }
+    fun onTwoPassCriticChanged(enabled: Boolean) {
+        AiProviderStore.setTwoPassCriticEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(twoPassCriticEnabled = enabled) }
+    }
+    fun onSentenceSnapChanged(enabled: Boolean) {
+        AiProviderStore.setSentenceSnapEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(sentenceSnapEnabled = enabled) }
+    }
+    fun onDeadAirCheckChanged(enabled: Boolean) {
+        AiProviderStore.setDeadAirCheckEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(deadAirCheckEnabled = enabled) }
+    }
+    fun onQualityFloorChanged(enabled: Boolean) {
+        AiProviderStore.setQualityFloorEnabled(getApplication(), enabled)
+        _uiState.update { it.copy(qualityFloorBestOnly = enabled) }
+    }
     fun onViralStyleChanged(style: ViralStylePreset) {
         AiProviderStore.setViralStyle(getApplication(), style)
         _uiState.update { it.copy(viralStyle = style) }
     }
-
     fun onSavePromptTemplate(template: String) {
         val cleaned = template.trim().ifBlank { AiProviderStore.DEFAULT_PROMPT_TEMPLATE }
         AiProviderStore.setPromptTemplate(getApplication(), cleaned)
         _uiState.update { it.copy(promptTemplate = cleaned) }
     }
 
-    fun checkForAppUpdate() {
-        if (_uiState.value.isCheckingUpdate) return
-        _uiState.update {
-            it.copy(
-                isCheckingUpdate = true,
-                updateCheckMessage = "Checking GitHub for updates...",
-                updateDownloadUrl = null
+    fun voteClipFeedback(clipId: String, vote: Int) {
+        val ctx = getApplication<Application>()
+        val target = _uiState.value.clips.firstOrNull { it.id == clipId } ?: return
+        val newVote = if (target.feedbackVote == vote) 0 else vote
+        if (newVote != 0) {
+            val label = target.hookTitle?.takeIf { it.isNotBlank() } ?: target.viralReason.orEmpty()
+            if (label.isNotBlank()) TasteMemoryStore.recordVote(ctx, label, newVote)
+        }
+        _uiState.update { st ->
+            st.copy(
+                clips = st.clips.map { if (it.id == clipId) it.copy(feedbackVote = newVote) else it },
+                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx)
             )
         }
+    }
+
+    fun clearTasteMemory() {
+        TasteMemoryStore.clearAll(getApplication())
+        _uiState.update { it.copy(tasteMemoryCount = 0) }
+    }
+
+    fun checkForAppUpdate() {
+        if (_uiState.value.isCheckingUpdate) return
+        _uiState.update { it.copy(isCheckingUpdate = true, updateCheckMessage = "Checking GitHub Releases...", updateHasNewer = false) }
         viewModelScope.launch {
-            val res = AppUpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME)
-            res.fold(
+            AppUpdateChecker.checkForUpdate(BuildConfig.VERSION_NAME).fold(
                 onSuccess = { info ->
                     val msg = if (info.hasUpdate) {
-                        "Update available: v${info.latestVersion}"
-                    } else {
-                        "You're on the latest version (v${BuildConfig.VERSION_NAME})."
-                    }
+                        if (info.apkDownloadUrl != null) "Update available: v${info.latestVersion} (ready to install in-app)"
+                        else "Update available: v${info.latestVersion} (open GitHub Releases)"
+                    } else "You're on the latest version (v${BuildConfig.VERSION_NAME})."
                     _uiState.update {
                         it.copy(
                             isCheckingUpdate = false,
+                            updateHasNewer = info.hasUpdate,
                             updateCheckMessage = msg,
-                            updateDownloadUrl = info.apkDownloadUrl ?: info.releaseUrl
+                            updateDownloadUrl = info.releaseUrl,
+                            updateApkDirectUrl = info.apkDownloadUrl
                         )
                     }
                 },
@@ -383,10 +317,36 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                     _uiState.update {
                         it.copy(
                             isCheckingUpdate = false,
+                            updateHasNewer = false,
                             updateCheckMessage = "Check failed: ${err.message ?: "Offline"}",
-                            updateDownloadUrl = AppUpdateChecker.ACTIONS_FALLBACK_URL
+                            updateDownloadUrl = AppUpdateChecker.ACTIONS_FALLBACK_URL,
+                            updateApkDirectUrl = null
                         )
                     }
+                }
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val apkUrl = _uiState.value.updateApkDirectUrl ?: return
+        if (_uiState.value.isDownloadingUpdate) return
+        _uiState.update { it.copy(isDownloadingUpdate = true, updateDownloadPercent = 0, updateCheckMessage = "Downloading update (0%)...") }
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val dl = AppUpdateChecker.downloadApkToCache(ctx, apkUrl) { pct ->
+                _uiState.update { it.copy(updateDownloadPercent = pct, updateCheckMessage = "Downloading update ($pct%)...") }
+            }
+            dl.fold(
+                onSuccess = { file ->
+                    _uiState.update { it.copy(isDownloadingUpdate = false, updateDownloadPercent = 100, updateCheckMessage = "Launching Android installer...") }
+                    val launchRes = AppUpdateChecker.launchApkInstaller(ctx, file)
+                    launchRes.onFailure { err ->
+                        _uiState.update { it.copy(updateCheckMessage = err.message ?: "Tap Install to finish updating.") }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isDownloadingUpdate = false, updateCheckMessage = "Download failed: ${err.message ?: "Retry or open GitHub."}") }
                 }
             )
         }
@@ -394,33 +354,11 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun fetchModelsForProvider(baseUrl: String, apiKey: String) {
         if (_uiState.value.isFetchingModels) return
-        _uiState.update {
-            it.copy(
-                isFetchingModels = true,
-                aiModelFetchMessage = "Fetching available models...",
-                fetchedModels = emptyList()
-            )
-        }
+        _uiState.update { it.copy(isFetchingModels = true, aiModelFetchMessage = "Fetching available models...", fetchedModels = emptyList()) }
         viewModelScope.launch {
-            val res = ViralScorer.fetchAvailableModels(baseUrl, apiKey)
-            res.fold(
-                onSuccess = { models ->
-                    _uiState.update {
-                        it.copy(
-                            isFetchingModels = false,
-                            fetchedModels = models,
-                            aiModelFetchMessage = "Connected! Found ${models.size} models."
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    _uiState.update {
-                        it.copy(
-                            isFetchingModels = false,
-                            aiModelFetchMessage = "Failed: ${err.message ?: "Check Base URL & API Key"}"
-                        )
-                    }
-                }
+            ViralScorer.fetchAvailableModels(baseUrl, apiKey).fold(
+                onSuccess = { models -> _uiState.update { it.copy(isFetchingModels = false, fetchedModels = models, aiModelFetchMessage = "Connected! Found ${models.size} models.") } },
+                onFailure = { err -> _uiState.update { it.copy(isFetchingModels = false, aiModelFetchMessage = "Failed: ${err.message ?: "Check Base URL & API Key"}") } }
             )
         }
     }
@@ -430,12 +368,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         val idx = current.indexOfFirst { it.id == config.id }
         if (idx >= 0) current[idx] = config else current.add(config)
         AiProviderStore.saveProviders(getApplication(), current)
-        _uiState.update {
-            it.copy(
-                aiProviders = current,
-                aiModelFetchMessage = "Saved ${config.name} (${config.model.ifBlank { "auto" }})"
-            )
-        }
+        _uiState.update { it.copy(aiProviders = current, aiModelFetchMessage = "Saved ${config.name} (${config.model.ifBlank { "auto" }})") }
     }
 
     fun deleteAiProvider(id: String) {
@@ -445,9 +378,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun toggleAiProvider(id: String, enabled: Boolean) {
-        val updated = _uiState.value.aiProviders.map {
-            if (it.id == id) it.copy(enabled = enabled) else it
-        }
+        val updated = _uiState.value.aiProviders.map { if (it.id == id) it.copy(enabled = enabled) else it }
         AiProviderStore.saveProviders(getApplication(), updated)
         _uiState.update { it.copy(aiProviders = updated) }
     }
@@ -457,133 +388,118 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         val meta = state.videoMetadata ?: return
         if (state.isAnalyzingClips) return
         val requested = state.requestedClipCount.coerceAtLeast(1)
-        val length = state.targetLengthSeconds.coerceIn(
-            ClipValidator.MIN_CLIP_SECONDS,
-            ClipValidator.MAX_CLIP_SECONDS
-        )
+        val length = state.targetLengthSeconds.coerceIn(ClipValidator.MIN_CLIP_SECONDS, ClipValidator.MAX_CLIP_SECONDS)
         val shouldRunAudioFallback = !meta.hasReplayData && state.useAudioEnergyFallback
         val shouldRunComments = state.useCommentMining
         val shouldRunAi = state.useAiViralScoring && state.activeAiProviderCount > 0
 
-        _uiState.update {
-            it.copy(
-                isAnalyzingClips = true,
-                analysisStatusMessage = "Analyzing viral signals..."
-            )
-        }
+        _uiState.update { it.copy(isAnalyzingClips = true, analysisStatusMessage = "Fetching comments, captions & signals in parallel...") }
 
         viewModelScope.launch {
             val ctx = getApplication<Application>()
+            // Parallel data fetch for speed!
             var energyPoints: List<ReplayRanker.HeatmapPoint> = emptyList()
-            var usedAudioEnergy = false
+            var commentMoments: List<CommentTimestampMiner.MinedMoment> = emptyList()
+            var rawSrt: String? = null
 
-            // Step 1: Base signal (YouTube heatmap OR FFmpeg audio-energy fallback)
-            val baseSignal: List<ReplayRanker.HeatmapPoint> = if (meta.hasReplayData) {
-                meta.heatmap
-            } else if (shouldRunAudioFallback) {
-                _uiState.update { it.copy(analysisStatusMessage = "Analyzing audio energy (no heatmap)...") }
-                val res = YouTubeRepository.analyzeAudioEnergyFallback(ctx, meta)
-                val pts = res.getOrNull().orEmpty()
-                if (pts.isNotEmpty()) {
-                    energyPoints = pts
-                    usedAudioEnergy = true
-                }
-                pts
-            } else {
-                emptyList()
+            coroutineScope {
+                val energyJob = async { if (shouldRunAudioFallback) YouTubeRepository.analyzeAudioEnergyFallback(ctx, meta).getOrNull().orEmpty() else emptyList() }
+                val commentsJob = async { if (shouldRunComments) YouTubeRepository.fetchCommentMoments(ctx, meta) else emptyList() }
+                val captionsJob = async { if (shouldRunAi || state.sentenceSnapEnabled || state.deadAirCheckEnabled) YouTubeRepository.fetchCaptionsRaw(ctx, meta, state.captionLanguage) else null }
+
+                energyPoints = energyJob.await()
+                commentMoments = commentsJob.await()
+                rawSrt = captionsJob.await()
             }
 
-            // Step 2: Mine viewer-comment timestamps (0 tokens)
-            val commentMoments = if (shouldRunComments) {
-                _uiState.update { it.copy(analysisStatusMessage = "Mining top comment timestamps...") }
-                YouTubeRepository.fetchCommentMoments(ctx, meta)
-            } else emptyList()
-            val commentPoints = CommentTimestampMiner.toHeatmapPoints(
-                moments = commentMoments,
+            val cues = if (!rawSrt.isNullOrBlank()) SrtHelper.parseCues(rawSrt!!) else emptyList()
+            val pacePoints = if (cues.isNotEmpty()) ClipSignalsAnalyzer.buildSpeakingPaceSignal(cues, meta.durationSeconds) else emptyList()
+            val commentPoints = CommentTimestampMiner.toHeatmapPoints(commentMoments, meta.durationSeconds, length)
+            val usedAudioEnergy = energyPoints.isNotEmpty()
+
+            val blendedSignal = ReplayRanker.blendSignals(
                 videoDurationSeconds = meta.durationSeconds,
-                clipLengthSeconds = length
+                heatmap = meta.heatmap,
+                comments = commentPoints,
+                audioEnergy = energyPoints,
+                speakingPace = pacePoints
             )
-            val mergedSignal = CommentTimestampMiner.mergeSignals(
-                base = baseSignal,
-                commentBoost = commentPoints,
-                videoDurationSeconds = meta.durationSeconds
-            )
-            val displayTimeline = if (energyPoints.isNotEmpty() || !meta.hasReplayData) {
-                mergedSignal
+            val displayTimeline = if (meta.heatmap.isNotEmpty()) meta.heatmap else blendedSignal
+
+            val rawHeatmapTop = if (meta.hasReplayData && state.lockHeatmapPeaks) {
+                ReplayRanker.rankTopWindows(
+                    heatmap = meta.heatmap,
+                    videoDurationSeconds = meta.durationSeconds,
+                    requestedCount = minOf(3, maxOf(1, requested / 2)),
+                    clipLengthSeconds = length
+                ).windows
             } else emptyList()
 
-            val candidatePoolCount = if (shouldRunAi) (requested * 2).coerceIn(requested, 12) else requested
-            val ranking = if (mergedSignal.isNotEmpty()) {
-                ReplayRanker.rankTopWindows(
-                    heatmap = mergedSignal,
-                    videoDurationSeconds = meta.durationSeconds,
-                    requestedCount = candidatePoolCount,
-                    clipLengthSeconds = length
-                )
+            val ranking = if (blendedSignal.isNotEmpty()) {
+                ReplayRanker.rankTopWindows(blendedSignal, meta.durationSeconds, (requested * 2).coerceIn(requested, 15), length)
             } else {
-                ReplayRanker.generateManualStarterWindows(
-                    videoDurationSeconds = meta.durationSeconds,
-                    requestedCount = candidatePoolCount,
-                    clipLengthSeconds = length
-                )
+                ReplayRanker.generateManualStarterWindows(meta.durationSeconds, (requested * 2).coerceIn(requested, 15), length)
             }
 
             val commentHitSet = commentMoments.take(15).map { it.timestampSeconds }.toSet()
-            fun overlapsCommentPeak(s: Long, e: Long): Boolean =
-                commentHitSet.any { ts -> ts in (s - 5L)..(e + 5L) }
+            fun overlapsCommentPeak(s: Long, e: Long) = commentHitSet.any { ts -> ts in (s - 5L)..(e + 5L) }
+            fun overlapsLockedPeak(s: Long, e: Long) = rawHeatmapTop.any { w ->
+                minOf(w.endSeconds, e) - maxOf(w.startSeconds, s) >= 8L
+            }
 
-            var notice: String? = when {
-                meta.hasReplayData && commentMoments.isNotEmpty() ->
-                    "Heatmap + ${commentMoments.size} comment timestamp boosts."
-                meta.hasReplayData -> "Ranked from YouTube Most Replayed heatmap."
-                usedAudioEnergy && commentMoments.isNotEmpty() ->
-                    "Audio energy + ${commentMoments.size} comment timestamp boosts."
-                usedAudioEnergy -> "Ranked from FFmpeg audio-energy peaks."
-                commentMoments.isNotEmpty() -> "Ranked from ${commentMoments.size} comment timestamps."
-                else -> "Even starter windows (no signals found)."
+            val chaptersHint = meta.chapters.take(12).joinToString(", ") { "${it.startSeconds}s:${it.title.take(28)}" }
+            val tasteHint = TasteMemoryStore.buildPromptHint(ctx)
+            val signalHints = buildString {
+                if (rawHeatmapTop.isNotEmpty()) append("Heatmap highs: ${rawHeatmapTop.joinToString(", ") { "${it.startSeconds}s" }}. ")
+                if (commentMoments.isNotEmpty()) append("Comment spikes: ${commentMoments.take(6).joinToString(", ") { "${it.timestampSeconds}s" }}.")
+            }.trim()
+
+            var notice = buildString {
+                append(
+                    when {
+                        meta.hasReplayData && commentMoments.isNotEmpty() -> "Heatmap + ${commentMoments.size} comment boosts"
+                        meta.hasReplayData -> "YouTube Most Replayed"
+                        usedAudioEnergy -> "FFmpeg audio energy"
+                        commentMoments.isNotEmpty() -> "${commentMoments.size} comment timestamps"
+                        else -> "Even starter windows"
+                    }
+                )
+                if (pacePoints.isNotEmpty()) append(" + speaking pace")
             }
             val timelineLabel = when {
-                meta.hasReplayData && commentMoments.isNotEmpty() -> "Most Replayed + Comments Timeline"
-                meta.hasReplayData -> "Most Replayed Timeline"
-                usedAudioEnergy -> "Audio Energy Timeline"
-                commentMoments.isNotEmpty() -> "Comment Timestamps Timeline"
-                else -> "Clip Timeline"
+                meta.hasReplayData && commentMoments.isNotEmpty() -> "Most Replayed + Comments Timeline (tap to add clip)"
+                meta.hasReplayData -> "Most Replayed Timeline (tap to add clip)"
+                usedAudioEnergy -> "Audio Energy Timeline (tap to add clip)"
+                else -> "Clip Timeline (tap to add clip)"
             }
 
-            // Step 3: Optional AI viral scoring (Full Transcript compact scan OR Candidate windows)
-            var generatedClips: List<ClipDraft>? = null
-            if (shouldRunAi && ranking.windows.isNotEmpty()) {
-                _uiState.update { it.copy(analysisStatusMessage = "Fetching captions & scoring (${state.viralStyle.label})...") }
-                val rawSrt = YouTubeRepository.fetchCaptionsRaw(ctx, meta)
-                val compactFull = if (state.useFullTranscriptScan && !rawSrt.isNullOrBlank()) {
-                    SrtHelper.buildCompactTranscript(rawSrt, bucketSeconds = 15L, maxChars = 6000)
-                } else ""
+            var aiClips: List<ViralScorer.ScoredClip> = emptyList()
+            if (shouldRunAi && !rawSrt.isNullOrBlank()) {
+                val chunks = if (state.useFullTranscriptScan) {
+                    SrtHelper.buildTranscriptChunks(rawSrt!!, bucketSeconds = 15L, chunkMaxChars = 4500, overlapBuckets = 2, maxChunks = 6)
+                } else emptyList()
 
-                val aiRes = if (compactFull.isNotBlank()) {
-                    val hints = commentMoments.take(6).joinToString(", ") { "${it.timestampSeconds}s" }
-                    ViralScorer.scoreFullTranscriptWithFailover(
+                _uiState.update {
+                    it.copy(analysisStatusMessage = if (chunks.size > 1) "Scanning ${chunks.size} transcript chunks in parallel..." else "AI scoring (${state.viralStyle.label})...")
+                }
+
+                val pass1Res = if (chunks.isNotEmpty()) {
+                    ViralScorer.scoreTranscriptChunksParallel(
                         providers = state.aiProviders,
                         videoTitle = meta.title,
                         videoDurationSeconds = meta.durationSeconds,
-                        compactTranscript = compactFull,
-                        signalHints = hints,
+                        chunks = chunks,
+                        signalHints = signalHints,
                         targetLengthSeconds = length,
                         requestedCount = requested,
                         style = state.viralStyle,
-                        customTemplate = state.promptTemplate
+                        customTemplate = state.promptTemplate,
+                        chaptersHint = chaptersHint,
+                        tasteHint = tasteHint
                     )
                 } else {
                     val candidates = ranking.windows.mapIndexed { idx, w ->
-                        val snippet = if (!rawSrt.isNullOrBlank()) {
-                            SrtHelper.extractWindowText(rawSrt, w.startSeconds, w.endSeconds)
-                        } else ""
-                        ViralScorer.CandidateWindow(
-                            index = idx + 1,
-                            startSeconds = w.startSeconds,
-                            endSeconds = w.endSeconds,
-                            signalScore = w.averageScore,
-                            transcriptSnippet = snippet
-                        )
+                        ViralScorer.CandidateWindow(idx + 1, w.startSeconds, w.endSeconds, w.averageScore, SrtHelper.extractWindowText(rawSrt!!, w.startSeconds, w.endSeconds))
                     }
                     ViralScorer.scoreWithFailover(
                         providers = state.aiProviders,
@@ -593,54 +509,167 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                         targetLengthSeconds = length,
                         requestedCount = requested,
                         style = state.viralStyle,
-                        customTemplate = state.promptTemplate
+                        customTemplate = state.promptTemplate,
+                        chaptersHint = chaptersHint,
+                        tasteHint = tasteHint
                     )
                 }
 
-                aiRes.fold(
-                    onSuccess = { scored ->
-                        generatedClips = scored.clips.take(requested).sortedBy { it.startSeconds }.mapIndexed { idx, c ->
-                            ClipDraft(
-                                id = UUID.randomUUID().toString(),
-                                number = idx + 1,
-                                startSeconds = c.startSeconds,
-                                endSeconds = c.endSeconds,
-                                isPeakReplay = meta.hasReplayData,
-                                isAudioEnergyPeak = usedAudioEnergy,
-                                isCommentPeak = overlapsCommentPeak(c.startSeconds, c.endSeconds),
-                                viralScore = c.viralScore,
-                                viralReason = c.reason,
-                                hookTitle = c.hookTitle.ifBlank { null },
-                                hookScore = c.hookScore,
-                                emotionScore = c.emotionScore,
-                                clarityScore = c.clarityScore,
-                                cropPosition = state.defaultCropPosition
+                pass1Res.fold(
+                    onSuccess = { pass1 ->
+                        aiClips = pass1.clips
+                        notice = "AI ${state.viralStyle.label} (${pass1.chunksScanned} chunk${if (pass1.chunksScanned == 1) "" else "s"}) via ${pass1.providerUsed}"
+
+                        // Pass 2 Strict Critic
+                        if (state.twoPassCriticEnabled && (aiClips.size >= 4 || rawHeatmapTop.isNotEmpty())) {
+                            _uiState.update { it.copy(analysisStatusMessage = "Running Pass 2 Shorts-editor critic...") }
+                            val combinedForCritic = mutableListOf<ViralScorer.CandidateWindow>()
+                            aiClips.take(10).forEach { c ->
+                                combinedForCritic.add(
+                                    ViralScorer.CandidateWindow(combinedForCritic.size + 1, c.startSeconds, c.endSeconds, c.viralScore / 100.0, SrtHelper.extractWindowText(rawSrt!!, c.startSeconds, c.endSeconds))
+                                )
+                            }
+                            rawHeatmapTop.forEach { hw ->
+                                val already = combinedForCritic.any { minOf(it.endSeconds, hw.endSeconds) - maxOf(it.startSeconds, hw.startSeconds) >= 10L }
+                                if (!already) {
+                                    combinedForCritic.add(
+                                        ViralScorer.CandidateWindow(combinedForCritic.size + 1, hw.startSeconds, hw.endSeconds, hw.averageScore.coerceAtLeast(0.85), SrtHelper.extractWindowText(rawSrt!!, hw.startSeconds, hw.endSeconds))
+                                    )
+                                }
+                            }
+                            val pass2 = ViralScorer.runTwoPassCritic(
+                                providers = state.aiProviders,
+                                videoTitle = meta.title,
+                                videoDurationSeconds = meta.durationSeconds,
+                                shortlist = combinedForCritic,
+                                targetLengthSeconds = length,
+                                requestedCount = requested,
+                                style = state.viralStyle,
+                                chaptersHint = chaptersHint,
+                                tasteHint = tasteHint
                             )
+                            pass2.getOrNull()?.let { crit ->
+                                aiClips = crit.clips
+                                notice = "$notice + Critic"
+                            }
                         }
-                        val modeLabel = if (scored.usedFullTranscript) "full transcript" else "candidates"
-                        notice = "AI ${state.viralStyle.label} ($modeLabel) via ${scored.providerUsed} (${scored.modelUsed})"
                     },
                     onFailure = { err ->
                         ErrorLogStore.append(ctx, "AI_VIRAL_SCORE", err.message.orEmpty())
-                        notice = "$notice (AI skipped: ${err.message?.take(60)})"
+                        notice = "$notice (AI skipped: ${err.message?.take(50)})"
                     }
                 )
             }
 
-            val finalClips = generatedClips ?: ranking.windows.take(requested).sortedBy { it.startSeconds }.mapIndexed { index, window ->
-                ClipDraft(
-                    id = UUID.randomUUID().toString(),
-                    number = index + 1,
-                    startSeconds = window.startSeconds,
-                    endSeconds = window.endSeconds,
-                    isPeakReplay = meta.hasReplayData && window.averageScore > 0.0,
-                    isAudioEnergyPeak = usedAudioEnergy && window.averageScore > 0.0,
-                    isCommentPeak = overlapsCommentPeak(window.startSeconds, window.endSeconds),
-                    avgReplayScore = window.averageScore,
-                    cropPosition = state.defaultCropPosition
+            // Build final ClipDraft list with GUARANTEED Locked Heatmap Peaks + quality floor + sentence snap + dead-air check
+            val assembled = mutableListOf<ClipDraft>()
+            fun addUnique(draft: ClipDraft) {
+                val overlaps = assembled.any { ex ->
+                    val ov = minOf(ex.endSeconds, draft.endSeconds) - maxOf(ex.startSeconds, draft.startSeconds)
+                    ov > (minOf(ex.durationSeconds, draft.durationSeconds) / 2L)
+                }
+                if (!overlaps) assembled.add(draft)
+            }
+
+            // 1. Add AI clips (applying dead-air penalty & quality floor)
+            val filteredAi = if (state.qualityFloorBestOnly) {
+                aiClips.filter { it.viralScore >= 72 && !it.needsContext }.ifEmpty { aiClips.take(2) }
+            } else {
+                aiClips.sortedByDescending { it.viralScore - (if (it.needsContext) 15 else 0) }
+            }
+
+            for (c in filteredAi) {
+                val (s, e) = if (state.sentenceSnapEnabled && cues.isNotEmpty()) {
+                    ClipSignalsAnalyzer.snapToSentenceBoundaries(c.startSeconds, c.endSeconds, cues, meta.durationSeconds)
+                } else c.startSeconds to c.endSeconds
+                val deadAir = if (state.deadAirCheckEnabled && cues.isNotEmpty()) {
+                    ClipSignalsAnalyzer.estimateDeadAirRatio(s, e, cues)
+                } else null
+                val adjustedScore = if (deadAir != null && deadAir > 0.35f) (c.viralScore - 10).coerceAtLeast(0) else c.viralScore
+                addUnique(
+                    ClipDraft(
+                        id = UUID.randomUUID().toString(),
+                        number = assembled.size + 1,
+                        startSeconds = s,
+                        endSeconds = e,
+                        isPeakReplay = meta.hasReplayData,
+                        isLockedHeatmapPeak = overlapsLockedPeak(s, e),
+                        isAudioEnergyPeak = usedAudioEnergy,
+                        isCommentPeak = overlapsCommentPeak(s, e),
+                        viralScore = adjustedScore,
+                        viralReason = c.reason,
+                        hookTitle = c.hookTitle.ifBlank { null },
+                        hookScore = c.hookScore,
+                        emotionScore = c.emotionScore,
+                        clarityScore = c.clarityScore,
+                        needsContext = c.needsContext,
+                        deadAirRatio = deadAir,
+                        cropPosition = state.defaultCropPosition
+                    )
                 )
             }
 
+            // 2. Guarantee top raw heatmap peaks are NEVER missed!
+            if (state.lockHeatmapPeaks && rawHeatmapTop.isNotEmpty()) {
+                for (hw in rawHeatmapTop) {
+                    val alreadyCovered = assembled.any { ex ->
+                        minOf(ex.endSeconds, hw.endSeconds) - maxOf(ex.startSeconds, hw.startSeconds) >= 8L
+                    }
+                    if (!alreadyCovered) {
+                        val (s, e) = if (state.sentenceSnapEnabled && cues.isNotEmpty()) {
+                            ClipSignalsAnalyzer.snapToSentenceBoundaries(hw.startSeconds, hw.endSeconds, cues, meta.durationSeconds)
+                        } else hw.startSeconds to hw.endSeconds
+                        val deadAir = if (state.deadAirCheckEnabled && cues.isNotEmpty()) ClipSignalsAnalyzer.estimateDeadAirRatio(s, e, cues) else null
+                        if (assembled.size >= requested) {
+                            val lowestIdx = assembled.indices.filter { !assembled[it].isLockedHeatmapPeak }.minByOrNull { assembled[it].viralScore ?: 0 }
+                            if (lowestIdx != null) assembled.removeAt(lowestIdx)
+                        }
+                        addUnique(
+                            ClipDraft(
+                                id = UUID.randomUUID().toString(),
+                                number = assembled.size + 1,
+                                startSeconds = s,
+                                endSeconds = e,
+                                isPeakReplay = true,
+                                isLockedHeatmapPeak = true,
+                                isCommentPeak = overlapsCommentPeak(s, e),
+                                avgReplayScore = hw.averageScore,
+                                viralReason = "Top heatmap replay spike",
+                                deadAirRatio = deadAir,
+                                cropPosition = state.defaultCropPosition
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 3. Fill remaining slots with signal-ranked windows if needed (unless quality floor Best Only is on)
+            if (assembled.isEmpty() || (!state.qualityFloorBestOnly && assembled.size < requested)) {
+                for (w in ranking.windows) {
+                    if (assembled.size >= requested) break
+                    val (s, e) = if (state.sentenceSnapEnabled && cues.isNotEmpty()) {
+                        ClipSignalsAnalyzer.snapToSentenceBoundaries(w.startSeconds, w.endSeconds, cues, meta.durationSeconds)
+                    } else w.startSeconds to w.endSeconds
+                    val deadAir = if (state.deadAirCheckEnabled && cues.isNotEmpty()) ClipSignalsAnalyzer.estimateDeadAirRatio(s, e, cues) else null
+                    addUnique(
+                        ClipDraft(
+                            id = UUID.randomUUID().toString(),
+                            number = assembled.size + 1,
+                            startSeconds = s,
+                            endSeconds = e,
+                            isPeakReplay = meta.hasReplayData && w.averageScore > 0.0,
+                            isLockedHeatmapPeak = overlapsLockedPeak(s, e),
+                            isAudioEnergyPeak = usedAudioEnergy && w.averageScore > 0.0,
+                            isCommentPeak = overlapsCommentPeak(s, e),
+                            avgReplayScore = w.averageScore,
+                            deadAirRatio = deadAir,
+                            cropPosition = state.defaultCropPosition
+                        )
+                    )
+                }
+            }
+
+            val finalClips = renumberClips(assembled.sortedBy { it.startSeconds }.take(requested))
             val errors = validateDrafts(finalClips, meta.durationSeconds)
             _uiState.update {
                 it.copy(
@@ -660,88 +689,63 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun addClipAtTimestamp(centerSeconds: Long) {
+        val state = _uiState.value
+        val meta = state.videoMetadata ?: return
+        val len = state.targetLengthSeconds.coerceIn(ClipValidator.MIN_CLIP_SECONDS, ClipValidator.MAX_CLIP_SECONDS)
+        val half = len / 2L
+        val start = (centerSeconds - half).coerceIn(0L, (meta.durationSeconds - len).coerceAtLeast(0L))
+        val end = (start + len).coerceAtMost(meta.durationSeconds)
+        val updated = renumberClips(
+            (state.clips + ClipDraft(
+                id = UUID.randomUUID().toString(),
+                number = state.clips.size + 1,
+                startSeconds = start,
+                endSeconds = end,
+                isPeakReplay = meta.hasReplayData,
+                isLockedHeatmapPeak = meta.hasReplayData,
+                viralReason = "Added from heatmap tap",
+                cropPosition = state.defaultCropPosition
+            )).sortedBy { it.startSeconds }
+        )
+        _uiState.update { it.copy(clips = updated, clipErrors = validateDrafts(updated, meta.durationSeconds), listNotice = "Added clip at ${centerSeconds}s.") }
+    }
+
     fun addClip() {
         val state = _uiState.value
         val meta = state.videoMetadata ?: return
-        val entries = state.clips.map {
-            ClipValidator.RangeEntry(it.id, it.number, it.startSeconds, it.endSeconds)
-        }
-        val slot = ClipValidator.findNextFreeSlot(
-            existing = entries,
-            videoDurationSeconds = meta.durationSeconds,
-            preferredLength = state.targetLengthSeconds
-        )
+        val entries = state.clips.map { ClipValidator.RangeEntry(it.id, it.number, it.startSeconds, it.endSeconds) }
+        val slot = ClipValidator.findNextFreeSlot(entries, meta.durationSeconds, state.targetLengthSeconds)
         if (slot == null) {
-            _uiState.update {
-                it.copy(listNotice = "No free 15s+ slot left in this video. Shorten or delete a clip first.")
-            }
+            _uiState.update { it.copy(listNotice = "No free 15s+ slot left in this video. Shorten or delete a clip first.") }
             return
         }
-
         val updated = renumberClips(
-            state.clips + ClipDraft(
-                id = UUID.randomUUID().toString(),
-                number = state.clips.size + 1,
-                startSeconds = slot.first,
-                endSeconds = slot.second,
-                isPeakReplay = false,
-                cropPosition = state.defaultCropPosition
-            )
+            state.clips + ClipDraft(UUID.randomUUID().toString(), state.clips.size + 1, slot.first, slot.second, cropPosition = state.defaultCropPosition)
         )
-        _uiState.update {
-            it.copy(
-                clips = updated,
-                clipErrors = validateDrafts(updated, meta.durationSeconds),
-                listNotice = null
-            )
-        }
+        _uiState.update { it.copy(clips = updated, clipErrors = validateDrafts(updated, meta.durationSeconds), listNotice = null) }
     }
 
     fun deleteClip(clipId: String) {
         val state = _uiState.value
         val meta = state.videoMetadata ?: return
         val updated = renumberClips(state.clips.filterNot { it.id == clipId })
-        _uiState.update {
-            it.copy(
-                clips = updated,
-                clipErrors = validateDrafts(updated, meta.durationSeconds),
-                listNotice = null
-            )
-        }
+        _uiState.update { it.copy(clips = updated, clipErrors = validateDrafts(updated, meta.durationSeconds), listNotice = null) }
     }
 
     fun updateClipRange(clipId: String, startSeconds: Long, endSeconds: Long) {
         val state = _uiState.value
         val meta = state.videoMetadata ?: return
         val updated = state.clips.map { clip ->
-            if (clip.id == clipId) {
-                clip.copy(
-                    startSeconds = startSeconds.coerceAtLeast(0L),
-                    endSeconds = endSeconds.coerceAtLeast(0L),
-                    isPeakReplay = false,
-                    isAudioEnergyPeak = false,
-                    isCommentPeak = false
-                )
-            } else clip
+            if (clip.id == clipId) clip.copy(startSeconds = startSeconds.coerceAtLeast(0L), endSeconds = endSeconds.coerceAtLeast(0L), isPeakReplay = false, isAudioEnergyPeak = false, isCommentPeak = false)
+            else clip
         }
-        _uiState.update {
-            it.copy(
-                clips = updated,
-                clipErrors = validateDrafts(updated, meta.durationSeconds),
-                listNotice = null
-            )
-        }
+        _uiState.update { it.copy(clips = updated, clipErrors = validateDrafts(updated, meta.durationSeconds), listNotice = null) }
     }
 
     fun updateClipCropPosition(clipId: String, position: Float) {
         val clamped = position.coerceIn(0f, 1f)
-        _uiState.update { state ->
-            state.copy(
-                clips = state.clips.map { clip ->
-                    if (clip.id == clipId) clip.copy(cropPosition = clamped) else clip
-                }
-            )
-        }
+        _uiState.update { st -> st.copy(clips = st.clips.map { if (it.id == clipId) it.copy(cropPosition = clamped) else it }) }
     }
 
     fun startDownloads() {
@@ -752,39 +756,14 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(clipErrors = errors) }
             return
         }
-
-        _uiState.update {
-            it.copy(
-                previousScreen = AppScreen.CLIP_LIST,
-                currentScreen = AppScreen.DOWNLOAD_PROGRESS
-            )
-        }
-        DownloadForegroundService.startQueue(
-            context = getApplication(),
-            metadata = meta,
-            clips = state.clips,
-            aspectRatio = state.aspectRatio,
-            resolution = state.resolution,
-            downloadMode = state.downloadMode,
-            includeCaptions = state.includeCaptions
-        )
+        _uiState.update { it.copy(previousScreen = AppScreen.CLIP_LIST, currentScreen = AppScreen.DOWNLOAD_PROGRESS) }
+        DownloadForegroundService.startQueue(getApplication(), meta, state.clips, state.aspectRatio, state.resolution, state.downloadMode, state.includeCaptions)
     }
 
-    fun pauseQueue() {
-        DownloadForegroundService.pauseQueue(getApplication())
-    }
-
-    fun resumeQueue() {
-        DownloadForegroundService.resumeQueue(getApplication())
-    }
-
-    fun retryClip(clipId: String) {
-        DownloadForegroundService.retryClip(getApplication(), clipId)
-    }
-
-    fun cancelAllDownloads() {
-        DownloadForegroundService.cancelAll(getApplication())
-    }
+    fun pauseQueue() = DownloadForegroundService.pauseQueue(getApplication())
+    fun resumeQueue() = DownloadForegroundService.resumeQueue(getApplication())
+    fun retryClip(clipId: String) = DownloadForegroundService.retryClip(getApplication(), clipId)
+    fun cancelAllDownloads() = DownloadForegroundService.cancelAll(getApplication())
 
     fun backToHomeAfterComplete() {
         DownloadForegroundService.resetState(getApplication())
@@ -799,8 +778,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 AppScreen.CLIP_SETTINGS -> AppScreen.HOME
                 AppScreen.CLIP_LIST -> AppScreen.CLIP_SETTINGS
                 AppScreen.DOWNLOAD_PROGRESS -> AppScreen.CLIP_LIST
-                AppScreen.SETTINGS -> it.previousScreen.takeIf { prev -> prev != AppScreen.SETTINGS }
-                    ?: AppScreen.HOME
+                AppScreen.SETTINGS -> it.previousScreen.takeIf { prev -> prev != AppScreen.SETTINGS } ?: AppScreen.HOME
             }
             it.copy(currentScreen = target)
         }
@@ -809,44 +787,16 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openSettings() {
         refreshDiagnostics()
-        _uiState.update {
-            it.copy(
-                previousScreen = it.currentScreen,
-                currentScreen = AppScreen.SETTINGS
-            )
-        }
+        _uiState.update { it.copy(previousScreen = it.currentScreen, currentScreen = AppScreen.SETTINGS) }
     }
 
     fun updateYtDlp() {
         if (_uiState.value.isUpdatingYtDlp) return
-        _uiState.update {
-            it.copy(
-                isUpdatingYtDlp = true,
-                ytDlpUpdateMessage = "Checking for yt-dlp updates..."
-            )
-        }
+        _uiState.update { it.copy(isUpdatingYtDlp = true, ytDlpUpdateMessage = "Checking for yt-dlp updates...") }
         viewModelScope.launch {
-            val result = YouTubeRepository.updateYtDlp(getApplication())
-            result.fold(
-                onSuccess = { message ->
-                    _uiState.update {
-                        it.copy(
-                            isUpdatingYtDlp = false,
-                            ytDlpUpdateMessage = message,
-                            ytDlpVersion = YouTubeRepository.getInstalledVersion(getApplication()),
-                            ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(getApplication())
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    val classified = ErrorClassifier.classify(error.message ?: "Update failed.")
-                    _uiState.update {
-                        it.copy(
-                            isUpdatingYtDlp = false,
-                            ytDlpUpdateMessage = "Update failed: ${classified.headline}"
-                        )
-                    }
-                }
+            YouTubeRepository.updateYtDlp(getApplication()).fold(
+                onSuccess = { msg -> _uiState.update { it.copy(isUpdatingYtDlp = false, ytDlpUpdateMessage = msg, ytDlpVersion = YouTubeRepository.getInstalledVersion(getApplication()), ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(getApplication())) } },
+                onFailure = { err -> _uiState.update { it.copy(isUpdatingYtDlp = false, ytDlpUpdateMessage = "Update failed: ${ErrorClassifier.classify(err.message ?: "Update failed.").headline}") } }
             )
             refreshDiagnostics()
         }
@@ -854,32 +804,11 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun repairYtDlp() {
         if (_uiState.value.isUpdatingYtDlp) return
-        _uiState.update {
-            it.copy(
-                isUpdatingYtDlp = true,
-                ytDlpUpdateMessage = "Repairing yt-dlp engine..."
-            )
-        }
+        _uiState.update { it.copy(isUpdatingYtDlp = true, ytDlpUpdateMessage = "Repairing yt-dlp engine...") }
         viewModelScope.launch {
-            val result = YouTubeRepository.repairYtDlpRuntime(getApplication())
-            result.fold(
-                onSuccess = { message ->
-                    _uiState.update {
-                        it.copy(
-                            isUpdatingYtDlp = false,
-                            ytDlpUpdateMessage = message,
-                            ytDlpVersion = YouTubeRepository.getInstalledVersion(getApplication())
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    _uiState.update {
-                        it.copy(
-                            isUpdatingYtDlp = false,
-                            ytDlpUpdateMessage = "Repair failed: ${error.message ?: "Unknown error"}"
-                        )
-                    }
-                }
+            YouTubeRepository.repairYtDlpRuntime(getApplication()).fold(
+                onSuccess = { msg -> _uiState.update { it.copy(isUpdatingYtDlp = false, ytDlpUpdateMessage = msg, ytDlpVersion = YouTubeRepository.getInstalledVersion(getApplication())) } },
+                onFailure = { err -> _uiState.update { it.copy(isUpdatingYtDlp = false, ytDlpUpdateMessage = "Repair failed: ${err.message ?: "Unknown error"}") } }
             )
             refreshDiagnostics()
         }
@@ -905,21 +834,14 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 tempStorageBytes = StorageHelper.getTempDirSizeBytes(ctx),
                 errorLogText = ErrorLogStore.readAll(ctx),
                 ytDlpVersion = YouTubeRepository.getInstalledVersion(ctx),
-                ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(ctx)
+                ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(ctx),
+                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx)
             )
         }
     }
 
-    private fun renumberClips(list: List<ClipDraft>): List<ClipDraft> {
-        return list.mapIndexed { idx, clip -> clip.copy(number = idx + 1) }
-    }
+    private fun renumberClips(list: List<ClipDraft>) = list.mapIndexed { idx, clip -> clip.copy(number = idx + 1) }
 
-    private fun validateDrafts(list: List<ClipDraft>, videoDurationSeconds: Long): Map<String, String> {
-        return ClipValidator.validateClipList(
-            clips = list.map {
-                ClipValidator.RangeEntry(it.id, it.number, it.startSeconds, it.endSeconds)
-            },
-            videoDurationSeconds = videoDurationSeconds
-        )
-    }
+    private fun validateDrafts(list: List<ClipDraft>, videoDurationSeconds: Long): Map<String, String> =
+        ClipValidator.validateClipList(list.map { ClipValidator.RangeEntry(it.id, it.number, it.startSeconds, it.endSeconds) }, videoDurationSeconds)
 }

@@ -1,6 +1,9 @@
 package com.funkyclip.app.core
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,13 +12,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
-/**
- * Low-token OpenAI-compatible AI viral scorer supporting:
- * - Candidate-window scoring OR full-transcript compact scan (catches quiet viral gems)
- * - Viral Style Presets + editable user prompt template
- * - Hook Title + Hook / Emotion / Clarity sub-scores
- * - Automatic model discovery (/models) and multi-provider failover
- */
 object ViralScorer {
 
     data class CandidateWindow(
@@ -34,14 +30,17 @@ object ViralScorer {
         val hookTitle: String = "",
         val hookScore: Int? = null,
         val emotionScore: Int? = null,
-        val clarityScore: Int? = null
+        val clarityScore: Int? = null,
+        val needsContext: Boolean = false
     )
 
     data class ScoringResult(
         val clips: List<ScoredClip>,
         val providerUsed: String,
         val modelUsed: String,
-        val usedFullTranscript: Boolean = false
+        val usedFullTranscript: Boolean = false,
+        val chunksScanned: Int = 1,
+        val usedTwoPassCritic: Boolean = false
     )
 
     private val modelIdRegex = Regex("\"id\"\\s*:\\s*\"([^\"]+)\"")
@@ -52,17 +51,14 @@ object ViralScorer {
     private val hookScoreRegex = Regex("\"hook_score\"\\s*:\\s*([0-9]+)")
     private val emotionScoreRegex = Regex("\"emotion_score\"\\s*:\\s*([0-9]+)")
     private val clarityScoreRegex = Regex("\"clarity_score\"\\s*:\\s*([0-9]+)")
+    private val needsContextRegex = Regex("\"needs_context\"\\s*:\\s*(true|false)", RegexOption.IGNORE_CASE)
     private val reasonStrRegex = Regex("\"reason\"\\s*:\\s*\"([^\"]*)\"")
     private val hookTitleRegex = Regex("\"hook_title\"\\s*:\\s*\"([^\"]*)\"")
 
     fun normalizeBaseUrl(rawUrl: String): String {
         val cleaned = rawUrl.trim().trimEnd('/')
         if (cleaned.isEmpty()) return ""
-        val withScheme = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
-            cleaned
-        } else {
-            "https://$cleaned"
-        }
+        val withScheme = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) cleaned else "https://$cleaned"
         return when {
             withScheme.endsWith("/v1") -> withScheme
             withScheme.endsWith("/openai") -> withScheme
@@ -82,18 +78,14 @@ object ViralScorer {
             .toList()
     }
 
-    suspend fun fetchAvailableModels(
-        baseUrl: String,
-        apiKey: String
-    ): Result<List<String>> = withContext(Dispatchers.IO) {
+    suspend fun fetchAvailableModels(baseUrl: String, apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
         val normBase = normalizeBaseUrl(baseUrl)
         if (normBase.isBlank() || apiKey.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Enter both Base URL and API Key."))
         }
         var conn: HttpURLConnection? = null
         try {
-            val url = URL("$normBase/models")
-            conn = (url.openConnection() as HttpURLConnection).apply {
+            conn = (URL("$normBase/models").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 12000
                 readTimeout = 15000
@@ -104,14 +96,10 @@ object ViralScorer {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
-                return@withContext Result.failure(
-                    IOException("HTTP $code from /models: ${body.take(180).ifBlank { "No details" }}")
-                )
+                return@withContext Result.failure(IOException("HTTP $code from /models: ${body.take(180).ifBlank { "No details" }}"))
             }
             val models = parseModelsResponse(body)
-            if (models.isEmpty()) {
-                return@withContext Result.failure(IOException("Connected, but provider returned 0 models."))
-            }
+            if (models.isEmpty()) return@withContext Result.failure(IOException("Connected, but provider returned 0 models."))
             Result.success(models)
         } catch (e: Exception) {
             Result.failure(e)
@@ -139,18 +127,22 @@ object ViralScorer {
         targetLengthSeconds: Long,
         requestedCount: Int,
         style: ViralStylePreset = ViralStylePreset.BALANCED,
-        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
+        chaptersHint: String = "",
+        tasteHint: String = ""
     ): String {
         val sb = StringBuilder()
         sb.appendLine(renderHeader(customTemplate, style, requestedCount, targetLengthSeconds))
         sb.appendLine("Video: \"${videoTitle.take(80)}\" (${videoDurationSeconds}s).")
+        if (chaptersHint.isNotBlank()) sb.appendLine("Chapters: $chaptersHint")
+        if (tasteHint.isNotBlank()) sb.appendLine("Taste guide: $tasteHint")
         sb.appendLine("Candidates:")
         candidates.forEach { c ->
-            val snippet = c.transcriptSnippet.take(260).replace('\n', ' ').trim()
+            val snippet = c.transcriptSnippet.take(280).replace('\n', ' ').trim()
             val sig = String.format(Locale.US, "%.2f", c.signalScore)
             sb.appendLine(
                 "#${c.index} [${c.startSeconds}-${c.endSeconds}s] sig=$sig" +
-                    if (snippet.isNotBlank()) " text: $snippet" else " (no captions)"
+                    if (snippet.isNotBlank()) " text: $snippet" else " (visual/no captions)"
             )
         }
         return sb.toString().trim()
@@ -164,27 +156,23 @@ object ViralScorer {
         targetLengthSeconds: Long,
         requestedCount: Int,
         style: ViralStylePreset = ViralStylePreset.BALANCED,
-        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
+        chaptersHint: String = "",
+        tasteHint: String = ""
     ): String {
         val sb = StringBuilder()
         sb.appendLine(renderHeader(customTemplate, style, requestedCount, targetLengthSeconds))
         sb.appendLine("Video: \"${videoTitle.take(80)}\" (${videoDurationSeconds}s).")
-        if (signalHints.isNotBlank()) {
-            sb.appendLine("Signal peaks (heatmap/comments/energy): $signalHints")
-        }
+        if (chaptersHint.isNotBlank()) sb.appendLine("Chapters: $chaptersHint")
+        if (signalHints.isNotBlank()) sb.appendLine("Signal peaks (heatmap/comments/energy): $signalHints")
+        if (tasteHint.isNotBlank()) sb.appendLine("Taste guide: $tasteHint")
         sb.appendLine("Compact transcript:")
         sb.appendLine(compactTranscript)
         return sb.toString().trim()
     }
 
-    fun parseViralScoreJson(
-        rawContent: String,
-        videoDurationSeconds: Long
-    ): List<ScoredClip> {
-        val stripped = rawContent
-            .replace("```json", "")
-            .replace("```", "")
-            .trim()
+    fun parseViralScoreJson(rawContent: String, videoDurationSeconds: Long): List<ScoredClip> {
+        val stripped = rawContent.replace("```json", "").replace("```", "").trim()
         val startIdx = stripped.indexOf('[')
         val endIdx = stripped.lastIndexOf(']')
         if (startIdx < 0 || endIdx <= startIdx) return emptyList()
@@ -205,9 +193,9 @@ object ViralScorer {
             val hScore = hookScoreRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
             val eScore = emotionScoreRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
             val cScore = clarityScoreRegex.find(obj)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(0, 100)
+            val needsCtx = needsContextRegex.find(obj)?.groupValues?.get(1)?.equals("true", ignoreCase = true) == true
             val hookTitle = hookTitleRegex.find(obj)?.groupValues?.get(1)?.trim()?.take(80).orEmpty()
-            val reason = reasonStrRegex.find(obj)?.groupValues?.get(1)?.trim()?.take(80)
-                ?.ifBlank { "Strong hook" } ?: "Strong hook"
+            val reason = reasonStrRegex.find(obj)?.groupValues?.get(1)?.trim()?.take(80)?.ifBlank { "Strong hook" } ?: "Strong hook"
             out.add(
                 ScoredClip(
                     startSeconds = s,
@@ -217,7 +205,8 @@ object ViralScorer {
                     hookTitle = hookTitle,
                     hookScore = hScore,
                     emotionScore = eScore,
-                    clarityScore = cScore
+                    clarityScore = cScore,
+                    needsContext = needsCtx
                 )
             )
         }
@@ -232,49 +221,124 @@ object ViralScorer {
         targetLengthSeconds: Long,
         requestedCount: Int,
         style: ViralStylePreset = ViralStylePreset.BALANCED,
-        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
+        chaptersHint: String = "",
+        tasteHint: String = ""
     ): Result<ScoringResult> {
         val prompt = buildCompactPrompt(
-            videoTitle = videoTitle,
-            videoDurationSeconds = videoDurationSeconds,
-            candidates = candidates,
-            targetLengthSeconds = targetLengthSeconds,
-            requestedCount = requestedCount,
-            style = style,
-            customTemplate = customTemplate
+            videoTitle, videoDurationSeconds, candidates, targetLengthSeconds,
+            requestedCount, style, customTemplate, chaptersHint, tasteHint
         )
-        return executePromptWithFailover(providers, prompt, videoDurationSeconds, usedFullTranscript = false)
+        return executePromptWithFailover(providers, prompt, videoDurationSeconds, usedFullTranscript = false, chunksScanned = 1)
     }
 
-    suspend fun scoreFullTranscriptWithFailover(
+    suspend fun scoreTranscriptChunksParallel(
         providers: List<AiProviderConfig>,
         videoTitle: String,
         videoDurationSeconds: Long,
-        compactTranscript: String,
+        chunks: List<SrtHelper.TranscriptChunk>,
         signalHints: String,
         targetLengthSeconds: Long,
         requestedCount: Int,
         style: ViralStylePreset = ViralStylePreset.BALANCED,
-        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE
-    ): Result<ScoringResult> {
-        val prompt = buildFullTranscriptPrompt(
-            videoTitle = videoTitle,
-            videoDurationSeconds = videoDurationSeconds,
-            compactTranscript = compactTranscript,
-            signalHints = signalHints,
-            targetLengthSeconds = targetLengthSeconds,
-            requestedCount = requestedCount,
-            style = style,
-            customTemplate = customTemplate
+        customTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
+        chaptersHint: String = "",
+        tasteHint: String = ""
+    ): Result<ScoringResult> = coroutineScope {
+        if (chunks.isEmpty()) return@coroutineScope Result.failure(IllegalStateException("No transcript chunks."))
+        val perChunkCount = if (chunks.size == 1) requestedCount else maxOf(3, (requestedCount * 2) / chunks.size + 1)
+
+        val deferreds = chunks.map { chunk ->
+            async(Dispatchers.IO) {
+                val prompt = buildFullTranscriptPrompt(
+                    videoTitle = videoTitle,
+                    videoDurationSeconds = videoDurationSeconds,
+                    compactTranscript = chunk.text,
+                    signalHints = signalHints,
+                    targetLengthSeconds = targetLengthSeconds,
+                    requestedCount = perChunkCount,
+                    style = style,
+                    customTemplate = customTemplate,
+                    chaptersHint = chaptersHint,
+                    tasteHint = tasteHint
+                )
+                executePromptWithFailover(providers, prompt, videoDurationSeconds, usedFullTranscript = true, chunksScanned = chunks.size)
+            }
+        }
+        val results = deferreds.awaitAll()
+        val successes = results.mapNotNull { it.getOrNull() }
+        if (successes.isEmpty()) {
+            return@coroutineScope Result.failure(
+                results.firstNotNullOfOrNull { it.exceptionOrNull() } ?: IOException("All transcript chunks failed.")
+            )
+        }
+        // Deduplicate near-overlapping clips, keeping the highest score
+        val merged = mutableListOf<ScoredClip>()
+        for (clip in successes.flatMap { it.clips }.sortedByDescending { it.viralScore }) {
+            val overlaps = merged.any { existing ->
+                val overlap = minOf(existing.endSeconds, clip.endSeconds) - maxOf(existing.startSeconds, clip.startSeconds)
+                overlap > (minOf(existing.endSeconds - existing.startSeconds, clip.endSeconds - clip.startSeconds) / 2)
+            }
+            if (!overlaps) merged.add(clip)
+        }
+        val firstOk = successes.first()
+        Result.success(
+            ScoringResult(
+                clips = merged,
+                providerUsed = firstOk.providerUsed,
+                modelUsed = firstOk.modelUsed,
+                usedFullTranscript = true,
+                chunksScanned = chunks.size
+            )
         )
-        return executePromptWithFailover(providers, prompt, videoDurationSeconds, usedFullTranscript = true)
+    }
+
+    /**
+     * Pass 2 Strict Shorts-Editor Critic: re-scores the shortlisted moments, trims warm-up
+     * filler from the start for a stronger first 3 seconds, and flags needs_context.
+     */
+    suspend fun runTwoPassCritic(
+        providers: List<AiProviderConfig>,
+        videoTitle: String,
+        videoDurationSeconds: Long,
+        shortlist: List<CandidateWindow>,
+        targetLengthSeconds: Long,
+        requestedCount: Int,
+        style: ViralStylePreset,
+        chaptersHint: String = "",
+        tasteHint: String = ""
+    ): Result<ScoringResult> {
+        val sb = StringBuilder()
+        sb.appendLine("You are a brutal YouTube Shorts & Reels editor. Review these shortlisted moments and keep ONLY the top $requestedCount most viral-worthy, standalone clips (~${targetLengthSeconds}s).")
+        sb.appendLine("Style goal: ${style.instruction}")
+        sb.appendLine("Rules: 1) Trim weak warm-up lines so the FIRST 3 SECONDS open immediately on a hook, question, emotion, or bold claim. 2) Set needs_context=true if a stranger scrolling wouldn't understand it without earlier context. 3) Score ruthlessly (average clip = 55-65, viral banger = 85+).")
+        sb.appendLine("Video: \"${videoTitle.take(80)}\" (${videoDurationSeconds}s).")
+        if (chaptersHint.isNotBlank()) sb.appendLine("Chapters: $chaptersHint")
+        if (tasteHint.isNotBlank()) sb.appendLine("Taste guide: $tasteHint")
+        sb.appendLine("Shortlist:")
+        shortlist.forEach { c ->
+            val snippet = c.transcriptSnippet.take(360).replace('\n', ' ').trim()
+            val sig = String.format(Locale.US, "%.2f", c.signalScore)
+            sb.appendLine("#${c.index} [${c.startSeconds}-${c.endSeconds}s] sig=$sig text: ${snippet.ifBlank { "(visual/replay peak)" }}")
+        }
+        sb.appendLine("Return ONLY valid JSON array: [{\"start\":int,\"end\":int,\"viral_score\":0-100,\"hook_score\":0-100,\"emotion_score\":0-100,\"clarity_score\":0-100,\"needs_context\":false,\"hook_title\":\"<=7 words\",\"reason\":\"<=8 words\"}]")
+        return executePromptWithFailover(
+            providers = providers,
+            prompt = sb.toString().trim(),
+            videoDurationSeconds = videoDurationSeconds,
+            usedFullTranscript = true,
+            chunksScanned = 1,
+            usedTwoPassCritic = true
+        )
     }
 
     private suspend fun executePromptWithFailover(
         providers: List<AiProviderConfig>,
         prompt: String,
         videoDurationSeconds: Long,
-        usedFullTranscript: Boolean
+        usedFullTranscript: Boolean,
+        chunksScanned: Int,
+        usedTwoPassCritic: Boolean = false
     ): Result<ScoringResult> = withContext(Dispatchers.IO) {
         val active = providers.filter { it.enabled && it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
         if (active.isEmpty()) {
@@ -295,15 +359,15 @@ object ViralScorer {
             try {
                 val payload = JSONObject().apply {
                     put("model", modelToUse)
-                    put("temperature", 0.25)
-                    put("max_tokens", 750)
+                    put("temperature", if (usedTwoPassCritic) 0.15 else 0.25)
+                    put("max_tokens", 1000)
                     put(
                         "messages",
                         JSONArray().apply {
                             put(
                                 JSONObject().apply {
                                     put("role", "system")
-                                    put("content", "You are a concise viral short-form clip selector. Reply only with valid JSON.")
+                                    put("content", "You are a concise viral short-form clip editor. Reply only with a valid JSON array.")
                                 }
                             )
                             put(
@@ -320,7 +384,7 @@ object ViralScorer {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 15000
-                    readTimeout = 35000
+                    readTimeout = 40000
                     setRequestProperty("Authorization", "Bearer ${provider.apiKey.trim()}")
                     setRequestProperty("Content-Type", "application/json")
                 }
@@ -348,7 +412,9 @@ object ViralScorer {
                         clips = clips,
                         providerUsed = provider.name,
                         modelUsed = modelToUse,
-                        usedFullTranscript = usedFullTranscript
+                        usedFullTranscript = usedFullTranscript,
+                        chunksScanned = chunksScanned,
+                        usedTwoPassCritic = usedTwoPassCritic
                     )
                 )
             } catch (e: Exception) {

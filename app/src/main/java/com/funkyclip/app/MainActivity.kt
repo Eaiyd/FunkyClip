@@ -31,12 +31,8 @@ import com.funkyclip.app.ui.theme.FunkyColors
 class MainActivity : ComponentActivity() {
 
     private val vm: FunkyClipViewModel by viewModels()
-
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
-    private val storagePermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val storagePermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,14 +45,9 @@ class MainActivity : ComponentActivity() {
                 val uiState by vm.uiState.collectAsState()
                 val queueState by vm.queueState.collectAsState()
 
-                BackHandler(enabled = uiState.currentScreen != AppScreen.HOME) {
-                    vm.navigateBack()
-                }
+                BackHandler(enabled = uiState.currentScreen != AppScreen.HOME) { vm.navigateBack() }
 
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = FunkyColors.Background
-                ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = FunkyColors.Background) {
                     when (uiState.currentScreen) {
                         AppScreen.HOME -> HomeScreen(
                             state = uiState,
@@ -66,9 +57,7 @@ class MainActivity : ComponentActivity() {
                             onContinue = vm::openClipSettings,
                             onOpenSettings = vm::openSettings,
                             onUpdateYtDlp = vm::updateYtDlp,
-                            onPreviewVideo = { url ->
-                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                            }
+                            onPreviewVideo = { url -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
                         )
 
                         AppScreen.CLIP_SETTINGS -> ClipSettingsScreen(
@@ -82,10 +71,16 @@ class MainActivity : ComponentActivity() {
                             onDownloadModeChanged = vm::onDownloadModeChanged,
                             onDefaultCropPositionChanged = vm::onDefaultCropPositionChanged,
                             onIncludeCaptionsChanged = vm::onIncludeCaptionsChanged,
+                            onCaptionLanguageChanged = vm::onCaptionLanguageChanged,
                             onUseAudioEnergyFallbackChanged = vm::onUseAudioEnergyFallbackChanged,
                             onUseCommentMiningChanged = vm::onUseCommentMiningChanged,
                             onUseFullTranscriptScanChanged = vm::onUseFullTranscriptScanChanged,
                             onUseAiViralScoringChanged = vm::onUseAiViralScoringChanged,
+                            onLockHeatmapPeaksChanged = vm::onLockHeatmapPeaksChanged,
+                            onTwoPassCriticChanged = vm::onTwoPassCriticChanged,
+                            onSentenceSnapChanged = vm::onSentenceSnapChanged,
+                            onDeadAirCheckChanged = vm::onDeadAirCheckChanged,
+                            onQualityFloorChanged = vm::onQualityFloorChanged,
                             onViralStyleChanged = vm::onViralStyleChanged,
                             onGenerateClipList = vm::generateClipList
                         )
@@ -95,7 +90,9 @@ class MainActivity : ComponentActivity() {
                             onBack = vm::navigateBack,
                             onOpenSettings = vm::openSettings,
                             onAddClip = vm::addClip,
+                            onAddClipAtTimestamp = vm::addClipAtTimestamp,
                             onDeleteClip = vm::deleteClip,
+                            onVoteClipFeedback = vm::voteClipFeedback,
                             onUpdateClipRange = vm::updateClipRange,
                             onUpdateClipCropPosition = vm::updateClipCropPosition,
                             onStartDownloads = vm::startDownloads,
@@ -131,15 +128,15 @@ class MainActivity : ComponentActivity() {
                             onRepairYtDlp = vm::repairYtDlp,
                             onCleanTempFiles = vm::cleanTempFiles,
                             onClearErrorLog = vm::clearErrorLog,
+                            onClearTasteMemory = vm::clearTasteMemory,
                             onFetchModels = vm::fetchModelsForProvider,
                             onSaveAiProvider = vm::saveAiProvider,
                             onDeleteAiProvider = vm::deleteAiProvider,
                             onToggleAiProvider = vm::toggleAiProvider,
                             onSavePromptTemplate = vm::onSavePromptTemplate,
                             onCheckAppUpdate = vm::checkForAppUpdate,
-                            onOpenUrl = { url ->
-                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                            }
+                            onDownloadInstallUpdate = vm::downloadAndInstallUpdate,
+                            onOpenUrl = { url -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
                         )
                     }
                 }
