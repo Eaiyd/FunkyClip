@@ -1,6 +1,8 @@
 package com.funkyclip.app.core
 
 import android.content.Context
+import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -102,6 +104,16 @@ object AppUpdateChecker {
             }
         }
 
+    fun getCachedApkFile(context: Context): File {
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        return File(dir, "funkyclip-update.apk")
+    }
+
+    fun getCachedApkIfValid(context: Context): File? {
+        val file = getCachedApkFile(context)
+        return if (file.exists() && file.length() > 10L * 1024L * 1024L) file else null
+    }
+
     suspend fun downloadApkToCache(
         context: Context,
         apkUrl: String,
@@ -177,7 +189,10 @@ object AppUpdateChecker {
                 val permIntent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:${context.packageName}")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                if (context !is Activity) {
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
                 context.startActivity(permIntent)
                 return Result.failure(
                     IllegalStateException("Allow 'Install unknown apps' for FunkyClip, then tap Install again.")
@@ -190,8 +205,11 @@ object AppUpdateChecker {
             )
             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = ClipData.newRawUri("APK", apkUri)
             }
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                if (context !is Activity) Intent.FLAG_ACTIVITY_NEW_TASK else 0
+            installIntent.addFlags(flags)
             context.startActivity(installIntent)
             Result.success(Unit)
         } catch (e: Exception) {
