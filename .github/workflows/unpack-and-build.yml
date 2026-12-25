@@ -66,6 +66,61 @@ jobs:
         with:
           gradle-version: "8.13"
 
+      - name: Read app version
+        id: ver
+        run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Detected FunkyClip version: v$VER"
+
+      - name: Generate dynamic version badge on launcher icon
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip3 install --quiet Pillow
+          VERSION="v${{ steps.ver.outputs.version }}" python3 - << 'PYEOF'
+          import os
+          from pathlib import Path
+          from PIL import Image, ImageDraw, ImageFont
+
+          ver = os.environ["VERSION"]
+          out = Path("app/src/main/res/drawable-nodpi/ic_version_badge.png")
+          out.parent.mkdir(parents=True, exist_ok=True)
+
+          size = 432
+          img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+          draw = ImageDraw.Draw(img)
+
+          font_paths = [
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+              "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+          ]
+          font = None
+          for fp in font_paths:
+              if Path(fp).exists():
+                  font = ImageFont.truetype(fp, 24)
+                  break
+          if font is None:
+              font = ImageFont.load_default()
+
+          bbox = draw.textbbox((0, 0), ver, font=font)
+          tw = bbox[2] - bbox[0]
+          th = bbox[3] - bbox[1]
+          pad_x, pad_y = 14, 6
+          pw = tw + pad_x * 2
+          ph = th + pad_y * 2
+          x0 = (size - pw) // 2
+          y0 = 310
+          x1 = x0 + pw
+          y1 = y0 + ph
+
+          draw.rounded_rectangle([x0, y0, x1, y1], radius=ph // 2, fill=(13, 14, 18, 235), outline=(255, 87, 34, 255), width=3)
+          tx = x0 + pad_x - bbox[0]
+          ty = y0 + pad_y - bbox[1]
+          draw.text((tx, ty), ver, font=font, fill=(255, 255, 255, 255))
+
+          img.save(out)
+          print(f"Generated {out} with label {ver}")
+          PYEOF
+
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
@@ -99,15 +154,9 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: funkyclip-v1.4.0-debug-apk
+          name: funkyclip-v${{ steps.ver.outputs.version }}-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
-
-      - name: Read app version
-        id: ver
-        run: |
-          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         if: success() && github.ref == 'refs/heads/main'
@@ -118,7 +167,7 @@ jobs:
           make_latest: true
           files: app/build/outputs/apk/debug/*.apk
           body: |
-            FunkyClip v1.4.0 release with in-app self-updater, new FC vector logo, locked top heatmap peaks, parallel chunked AI scan, two-pass critic, sentence-boundary snapping, dead-air detection, multi-language captions, tap-to-clip heatmap timeline, and local Taste Memory.
+            FunkyClip v${{ steps.ver.outputs.version }}: Fixed libandroid-support.so runtime linking crash by clearing youtubedl-android SharedPreferences and verifying Python runtime libraries on init/repair, plus automatic version badges on the launcher icon and in-app logo.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
