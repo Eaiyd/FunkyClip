@@ -86,12 +86,20 @@ jobs:
           name: funkyclip-v1.4.0-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
+
+      - name: Read app version
+        id: ver
+        run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release
         if: success() && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.0
-          name: FunkyClip v1.4.0
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: FunkyClip v${{ steps.ver.outputs.version }}
+          make_latest: true
           files: app/build/outputs/apk/debug/*.apk
           body: |
             FunkyClip v1.4.0 release with in-app self-updater, new FC vector logo, locked top heatmap peaks, parallel chunked AI scan, two-pass critic, sentence-boundary snapping, dead-air detection, multi-language captions, tap-to-clip heatmap timeline, and local Taste Memory.
