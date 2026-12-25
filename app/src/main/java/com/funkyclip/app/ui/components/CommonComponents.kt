@@ -1,4 +1,5 @@
 package com.funkyclip.app.ui.components
+import com.funkyclip.app.BuildConfig
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -196,7 +197,8 @@ fun VideoPreviewShimmerCard(modifier: Modifier = Modifier) {
 
 @Composable
 fun FrogLogo(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(30.dp)) {
+    Box(modifier = modifier.size(34.dp), contentAlignment = Alignment.Center) {
+        Canvas(modifier = modifier.size(30.dp)) {
         val w = size.width
         val h = size.height
         val frogGreen = Color(0xFF2ECC71)
@@ -244,4 +246,5 @@ fun FrogLogo(modifier: Modifier = Modifier) {
         }
         drawPath(path = play, color = ember)
     }
+    Text(text = "v${BuildConfig.VERSION_NAME}", fontSize = 6.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF7A45), maxLines = 1, modifier = Modifier.align(Alignment.BottomCenter).background(Color(0xE60D0E12), RoundedCornerShape(3.dp)).padding(horizontal = 2.dp)) }
 }
