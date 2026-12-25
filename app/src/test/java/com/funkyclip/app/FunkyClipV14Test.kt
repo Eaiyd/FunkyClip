@@ -57,13 +57,13 @@ class FunkyClipV14Test {
     fun deadAirAndSentenceSnapWork() {
         val cues = listOf(
             SrtHelper.SubtitleCue(0L, 4000L, "Hello world."),
-            SrtHelper.SubtitleCue(10000L, 14000L, "Whoa what a crazy twist!"),
-            SrtHelper.SubtitleCue(14500L, 19000L, "Everyone lost their minds.")
+            SrtHelper.SubtitleCue(10000L, 16000L, "Whoa what a crazy twist!"),
+            SrtHelper.SubtitleCue(16500L, 31000L, "Everyone lost their minds.")
         )
-        val dead = ClipSignalsAnalyzer.estimateDeadAirRatio(0L, 20L, cues, gapThresholdMs = 1200L)
-        assertTrue(dead > 0.2f)
-        val (s, e) = ClipSignalsAnalyzer.snapToSentenceBoundaries(11L, 18L, cues, 60L, maxShiftSeconds = 4L)
+        val dead = ClipSignalsAnalyzer.estimateDeadAirRatio(0L,32L, cues, gapThresholdMs = 1200L)
+        assertTrue(dead > 0.15f)
+        val (s, e) = ClipSignalsAnalyzer.snapToSentenceBoundaries(11L, 30L, cues, 60L, maxShiftSeconds = 4L)
         assertEquals(10L, s)
-        assertEquals(19L, e)
+        assertEquals(31L, e)
     }
 }
