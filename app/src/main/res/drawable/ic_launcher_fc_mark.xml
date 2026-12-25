@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Stylized dynamic "F" film-strip ribbon (Forge Ember orange) -->
+    <path
+        android:pathData="M26,30 L56,30 L51,39 L35,39 L35,50 L50,50 L45.5,58 L35,58 L35,78 L26,78 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="26"
+                android:startY="30"
+                android:endX="56"
+                android:endY="78">
+                <item android:offset="0" android:color="#FF7A45" />
+                <item android:offset="1" android:color="#FF5722" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Film sprocket perforations inside the F stem -->
+    <path android:pathData="M28.5,33 h3 v3.5 h-3 z" android:fillColor="#0D0E12" />
+    <path android:pathData="M28.5,41 h3 v3.5 h-3 z" android:fillColor="#0D0E12" />
+    <path android:pathData="M28.5,63 h3 v3.5 h-3 z" android:fillColor="#0D0E12" />
+    <path android:pathData="M28.5,71 h3 v3.5 h-3 z" android:fillColor="#0D0E12" />
+
+    <!-- Stylized dynamic "C" cut ribbon (Electric Cyan) -->
+    <path
+        android:pathData="M81,38 C76,31.5 67,29 59,31 C49.5,33.5 44,43 44,54 C44,65 49.5,74.5 59,77 C67,79 76,76.5 81,70 L74.5,63.5 C71,67.8 65.5,69.3 61,68 C55.8,66.5 53,61 53,54 C53,47 55.8,41.5 61,40 C65.5,38.7 71,40.2 74.5,44.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="44"
+                android:startY="30"
+                android:endX="81"
+                android:endY="78">
+                <item android:offset="0" android:color="#33EEFF" />
+                <item android:offset="1" android:color="#00B8D4" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Diagonal ember highlight accent inside C curve -->
+    <path
+        android:pathData="M48,60 C50.5,66.5 55.5,71.2 62,72.4 L55,58 Z"
+        android:fillColor="#CCFF5722" />
+
+    <!-- Play-spark diamond at the cut intersection -->
+    <path
+        android:pathData="M53.5,47 L55.2,52.3 L60.5,54 L55.2,55.7 L53.5,61 L51.8,55.7 L46.5,54 L51.8,52.3 Z"
+        android:fillColor="#FFFFFF" />
+</vector>
