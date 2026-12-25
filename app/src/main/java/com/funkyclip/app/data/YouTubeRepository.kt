@@ -32,10 +32,24 @@ object YouTubeRepository {
     private const val STREAM_CACHE_TTL_MS = 30L * 60L * 1000L
     private const val SHORT_VIDEO_THRESHOLD_SECONDS = 20L * 60L
 
+    /**
+     * Ordered yt-dlp YouTube extractor profiles.
+     * When YouTube returns HTTP 403 / access denied / format errors on one player client
+     * (commonly the default ANDROID client passed to ffmpeg), downloads retry with the next profile.
+     */
+    private val CLIENT_PROFILES = listOf(
+        "default" to "youtube:skip=translated_subs",
+        "tv_web" to "youtube:skip=translated_subs;player_client=tv,web_embedded,web",
+        "android_vr_mweb" to "youtube:skip=translated_subs;player_client=android_vr,mweb"
+    )
+
     private data class CachedStreamUrls(
         val key: String,
         val videoUrl: String,
         val audioUrl: String?,
+        val videoHeaders: Map<String, String>,
+        val audioHeaders: Map<String, String>,
+        val profileLabel: String,
         val fetchedAtMs: Long
     )
 
@@ -69,30 +83,59 @@ object YouTubeRepository {
             try { cachedSourceVideo?.second?.takeIf { it.exists() }?.delete() } catch (_: Exception) {}
             try { cachedSubtitleFile?.second?.takeIf { it.exists() }?.delete() } catch (_: Exception) {}
         }
+        streamCache = null
         cachedSourceVideo = null
         cachedSubtitleFile = null
         cachedMetadata = null
         cachedComments = null
         cachedAudioEnergy = null
     }
+
     private fun hasRequiredRuntimeLibs(appCtx: Context): Boolean {
-            val pythonDir = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python")
-            val supportLib = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib/libandroid-support.so")
-            return pythonDir.exists() && supportLib.exists()
+        val pythonDir = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python")
+        val supportLib = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib/libandroid-support.so")
+        return pythonDir.exists() && supportLib.exists()
     }
+
     private fun clearRuntimeState(appCtx: Context) {
-        listOf(File(appCtx.noBackupFilesDir, "youtubedl-android"), File(appCtx.filesDir, "youtubedl-android")).forEach { if (it.exists()) it.deleteRecursively() }
+        listOf(File(appCtx.noBackupFilesDir, "youtubedl-android"), File(appCtx.filesDir, "youtubedl-android")).forEach {
+            if (it.exists()) it.deleteRecursively()
+        }
         appCtx.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE).edit().clear().commit()
     }
-    
+
+    private fun isStreamBlockedOr403(rawMessage: String): Boolean {
+        val lower = rawMessage.lowercase()
+        return lower.contains("http error 403") ||
+            lower.contains("403 forbidden") ||
+            lower.contains("server returned 403") ||
+            lower.contains("access denied") ||
+            lower.contains("ffmpeg exited with code 8") ||
+            lower.contains("requested format is not available") ||
+            lower.contains("nsig extraction") ||
+            lower.contains("player response") ||
+            lower.contains("unable to extract") ||
+            lower.contains("sign in to confirm")
+    }
+
+    private fun isRuntimeLinkError(rawMessage: String): Boolean {
+        return ErrorClassifier.isCorruptedRuntime(rawMessage) ||
+            rawMessage.contains("libandroid-support.so", ignoreCase = true) ||
+            rawMessage.contains("CANNOT LINK EXECUTABLE", ignoreCase = true)
+    }
+
     suspend fun ensureInitialized(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         if (isInitialized && hasRequiredRuntimeLibs(appCtx)) return@withContext Result.success(Unit)
         initMutex.withLock {
             if (isInitialized && hasRequiredRuntimeLibs(appCtx)) return@withContext Result.success(Unit)
             try {
-                if (!hasRequiredRuntimeLibs(appCtx)) clearRuntimeState(appCtx); YoutubeDL.getInstance().init(appCtx)
-                FFmpeg.getInstance().init(appCtx); if (!hasRequiredRuntimeLibs(appCtx)) throw IOException("Missing Python runtime library libandroid-support.so after initialization.")
+                if (!hasRequiredRuntimeLibs(appCtx)) clearRuntimeState(appCtx)
+                YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx)
+                if (!hasRequiredRuntimeLibs(appCtx)) {
+                    throw IOException("Missing Python runtime library libandroid-support.so after initialization.")
+                }
                 isInitialized = true
                 initError = null
                 Result.success(Unit)
@@ -112,7 +155,10 @@ object YouTubeRepository {
                 isInitialized = false
                 streamCache = null
                 YoutubeDL.getInstance().init(appCtx)
-                FFmpeg.getInstance().init(appCtx); if (!hasRequiredRuntimeLibs(appCtx)) throw IOException("libandroid-support.so still missing after clean re-extraction (nativeLibraryDir=${appCtx.applicationInfo.nativeLibraryDir}).")
+                FFmpeg.getInstance().init(appCtx)
+                if (!hasRequiredRuntimeLibs(appCtx)) {
+                    throw IOException("libandroid-support.so still missing after clean re-extraction (nativeLibraryDir=${appCtx.applicationInfo.nativeLibraryDir}).")
+                }
                 isInitialized = true
                 initError = null
                 val version = getInstalledVersion(appCtx)
@@ -140,6 +186,7 @@ object YouTubeRepository {
         if (initRes.isFailure) return@withContext Result.failure(initRes.exceptionOrNull() ?: IllegalStateException("Init failed"))
         try {
             val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            streamCache = null
             PrefsStore.saveYtDlpUpdatedNow(context)
             val version = getInstalledVersion(context)
             val message = when (status) {
@@ -174,7 +221,9 @@ object YouTubeRepository {
             }
 
             var lastError: Exception? = null
-            for (attempt in 0..1) {
+            var runtimeRepaired = false
+            for (profileIdx in CLIENT_PROFILES.indices) {
+                val (profileLabel, extractorArgs) = CLIENT_PROFILES[profileIdx]
                 try {
                     val request = YoutubeDLRequest(canonicalUrl).apply {
                         addOption("--no-playlist")
@@ -183,7 +232,8 @@ object YouTubeRepository {
                         addOption("--no-call-home")
                         addOption("--skip-download")
                         addOption("--dump-single-json")
-                        addOption("--extractor-args", "youtube:skip=dash,hls,translated_subs")
+                        addOption("--extractor-args", extractorArgs)
+                        if (profileIdx > 0) addOption("--no-cache-dir")
                         addOption("--socket-timeout", "15")
                     }
                     val response = YoutubeDL.getInstance().execute(request)
@@ -215,10 +265,14 @@ object YouTubeRepository {
                 } catch (e: Exception) {
                     lastError = e
                     val rawMsg = e.stackTraceToString()
-                    if (attempt == 0 && (ErrorClassifier.isCorruptedRuntime(rawMsg) || rawMsg.contains("libandroid-support.so", ignoreCase = true) || rawMsg.contains("CANNOT LINK EXECUTABLE", ignoreCase = true))) {
-                        ErrorLogStore.append(context, "AUTO_REPAIR", "Detected EOFError/zipimport corruption. Repairing yt-dlp and retrying...")
-                        val repair = repairYtDlpRuntime(context)
-                        if (repair.isSuccess) continue
+                    if (!runtimeRepaired && isRuntimeLinkError(rawMsg)) {
+                        runtimeRepaired = true
+                        ErrorLogStore.append(context, "AUTO_REPAIR", "Detected runtime corruption. Repairing yt-dlp and retrying...")
+                        if (repairYtDlpRuntime(context).isSuccess) continue
+                    }
+                    if (isStreamBlockedOr403(rawMsg) && profileIdx < CLIENT_PROFILES.lastIndex) {
+                        ErrorLogStore.append(context, "FETCH_RETRY", "Client '$profileLabel' blocked; trying fallback client...")
+                        continue
                     }
                     ErrorLogStore.append(context, "FETCH_INFO", rawMsg)
                     break
@@ -368,6 +422,35 @@ object YouTubeRepository {
         return list
     }
 
+    private fun parseHeadersMap(obj: JSONObject?): Map<String, String> {
+        if (obj == null) return emptyMap()
+        val map = linkedMapOf<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = obj.optString(key).trim()
+            if (key.isNotBlank() && value.isNotBlank()) {
+                map[key] = value
+            }
+        }
+        return map
+    }
+
+    private fun appendFfmpegInputWithHeaders(cmd: MutableList<String>, url: String, headers: Map<String, String>, startSeconds: Long) {
+        cmd.addAll(listOf("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"))
+        val uaEntry = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+        if (uaEntry != null) {
+            cmd.addAll(listOf("-user_agent", uaEntry.value))
+        }
+        val otherHeaders = headers.entries
+            .filter { !it.key.equals("User-Agent", ignoreCase = true) && !it.key.equals("Accept-Encoding", ignoreCase = true) }
+            .joinToString("") { "${it.key}: ${it.value}\r\n" }
+        if (otherHeaders.isNotBlank()) {
+            cmd.addAll(listOf("-headers", otherHeaders))
+        }
+        cmd.addAll(listOf("-ss", startSeconds.toString(), "-i", url))
+    }
+
     private fun formatSelector(maxHeight: Int): String {
         return "bv*[height<=$maxHeight][vcodec^=avc1]+ba[acodec^=mp4a]/" +
             "bv*[height<=$maxHeight][ext=mp4]+ba[ext=m4a]/" +
@@ -409,7 +492,27 @@ object YouTubeRepository {
             }
             try { YoutubeDL.getInstance().execute(request, processId = ACTIVE_PROCESS_ID) } catch (e: Exception) { ErrorLogStore.append(context, "SUBTITLES", "Manual captions skipped: ${e.message}") }
             var srtFile = subDir.listFiles()?.firstOrNull { it.isFile && (it.extension.equals("srt", ignoreCase = true) || it.extension.equals("vtt", ignoreCase = true)) && it.length() > 0L }
-            if (srtFile == null) { onProgress(3, null, null, "Fetching auto captions (${language.label})..."); val autoRequest = YoutubeDLRequest(metadata.canonicalUrl).apply { addOption("--no-playlist"); addOption("--no-warnings"); addOption("--extractor-args", "youtube:skip=translated_subs"); addOption("--sleep-subtitles", "5"); addOption("--sleep-requests", "1"); addOption("--skip-download"); addOption("--ignore-errors"); addOption("--write-auto-subs"); addOption("--sub-langs", ".*-orig"); addOption("--sub-format", "srt"); addOption("--convert-subs", "srt"); addOption("--socket-timeout", "15"); addOption("-o", File(subDir, "captions.%(ext)s").absolutePath) }; try { YoutubeDL.getInstance().execute(autoRequest, processId = ACTIVE_PROCESS_ID) } catch (e: Exception) { ErrorLogStore.append(context, "SUBTITLES", "Auto captions skipped: ${e.message}") }; srtFile = subDir.listFiles()?.firstOrNull { it.isFile && (it.extension.equals("srt", ignoreCase = true) || it.extension.equals("vtt", ignoreCase = true)) && it.length() > 0L } }; if (srtFile != null) cachedSubtitleFile = key to srtFile
+            if (srtFile == null) {
+                onProgress(3, null, null, "Fetching auto captions (${language.label})...")
+                val autoRequest = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-warnings")
+                    addOption("--extractor-args", "youtube:skip=translated_subs")
+                    addOption("--sleep-subtitles", "5")
+                    addOption("--sleep-requests", "1")
+                    addOption("--skip-download")
+                    addOption("--ignore-errors")
+                    addOption("--write-auto-subs")
+                    addOption("--sub-langs", ".*-orig")
+                    addOption("--sub-format", "srt")
+                    addOption("--convert-subs", "srt")
+                    addOption("--socket-timeout", "15")
+                    addOption("-o", File(subDir, "captions.%(ext)s").absolutePath)
+                }
+                try { YoutubeDL.getInstance().execute(autoRequest, processId = ACTIVE_PROCESS_ID) } catch (e: Exception) { ErrorLogStore.append(context, "SUBTITLES", "Auto captions skipped: ${e.message}") }
+                srtFile = subDir.listFiles()?.firstOrNull { it.isFile && (it.extension.equals("srt", ignoreCase = true) || it.extension.equals("vtt", ignoreCase = true)) && it.length() > 0L }
+            }
+            if (srtFile != null) cachedSubtitleFile = key to srtFile
             srtFile
         } catch (e: Exception) {
             ErrorLogStore.append(context, "SUBTITLES", "Skipping captions: ${e.message}")
@@ -417,30 +520,76 @@ object YouTubeRepository {
         }
     }
 
-    private fun resolveDirectStreams(context: Context, metadata: VideoMetadata, resolution: ResolutionOption): CachedStreamUrls? {
+    /**
+     * Resolves direct stream URLs along with the exact HTTP headers negotiated by yt-dlp
+     * so FFmpeg sends the matching User-Agent/headers instead of getting HTTP 403 Forbidden.
+     */
+    private fun resolveDirectStreams(
+        context: Context,
+        metadata: VideoMetadata,
+        resolution: ResolutionOption,
+        profileLabel: String,
+        extractorArgs: String,
+        noCacheDir: Boolean
+    ): CachedStreamUrls? {
         val cacheKey = "${metadata.videoId}_${resolution.maxHeight}"
         val now = System.currentTimeMillis()
         streamCache?.let { cached ->
-            if (cached.key == cacheKey && (now - cached.fetchedAtMs) < STREAM_CACHE_TTL_MS) return cached
+            if (cached.key == cacheKey && cached.profileLabel == profileLabel && (now - cached.fetchedAtMs) < STREAM_CACHE_TTL_MS) {
+                return cached
+            }
         }
         return try {
             val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--no-check-certificates")
-                addOption("--extractor-args", "youtube:skip=translated_subs")
+                addOption("--skip-download")
+                addOption("--dump-single-json")
+                addOption("--extractor-args", extractorArgs)
+                if (noCacheDir) addOption("--no-cache-dir")
                 addOption("-f", formatSelector(resolution.maxHeight))
-                addOption("-g")
-                addOption("--socket-timeout", "15")
+                addOption("--socket-timeout", "18")
             }
             val response = YoutubeDL.getInstance().execute(request, processId = ACTIVE_PROCESS_ID)
-            val urls = response.out.orEmpty().lines().map { it.trim() }.filter { it.startsWith("http") }
-            if (urls.isNotEmpty()) {
-                val entry = CachedStreamUrls(cacheKey, urls[0], urls.getOrNull(1), now)
-                streamCache = entry
-                entry
-            } else null
-        } catch (_: Exception) {
+            val rawOut = response.out.orEmpty().trim()
+            val jsonStart = rawOut.indexOf('{')
+            if (jsonStart < 0) return null
+            val json = JSONObject(rawOut.substring(jsonStart))
+            val fallbackHeaders = parseHeadersMap(json.optJSONObject("http_headers"))
+            val reqFormats = json.optJSONArray("requested_formats")
+            val entry = if (reqFormats != null && reqFormats.length() > 0) {
+                val videoObj = reqFormats.optJSONObject(0)
+                val audioObj = if (reqFormats.length() > 1) reqFormats.optJSONObject(1) else null
+                val videoUrl = videoObj?.optString("url").orEmpty().trim()
+                val audioUrl = audioObj?.optString("url").orEmpty().trim().takeIf { it.startsWith("http") }
+                if (!videoUrl.startsWith("http")) return null
+                CachedStreamUrls(
+                    key = cacheKey,
+                    videoUrl = videoUrl,
+                    audioUrl = audioUrl,
+                    videoHeaders = parseHeadersMap(videoObj?.optJSONObject("http_headers")).ifEmpty { fallbackHeaders },
+                    audioHeaders = parseHeadersMap(audioObj?.optJSONObject("http_headers")).ifEmpty { fallbackHeaders },
+                    profileLabel = profileLabel,
+                    fetchedAtMs = now
+                )
+            } else {
+                val singleUrl = json.optString("url").trim()
+                if (!singleUrl.startsWith("http")) return null
+                CachedStreamUrls(
+                    key = cacheKey,
+                    videoUrl = singleUrl,
+                    audioUrl = null,
+                    videoHeaders = fallbackHeaders,
+                    audioHeaders = emptyMap(),
+                    profileLabel = profileLabel,
+                    fetchedAtMs = now
+                )
+            }
+            streamCache = entry
+            entry
+        } catch (e: Exception) {
+            ErrorLogStore.append(context, "STREAM_RESOLVE", "Client '$profileLabel' resolve failed: ${e.message}")
             null
         }
     }
@@ -460,40 +609,53 @@ object YouTubeRepository {
             mkdirs()
         }
         val outTemplate = File(cacheDir, "full_source.%(ext)s").absolutePath
-        try {
-            onProgress(2, null, null, "Downloading source once (${resolution.label})...")
-            val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
-                addOption("--no-playlist")
-                addOption("--no-warnings")
-                addOption("--no-mtime")
-                addOption("--no-part")
-                addOption("--no-check-certificates")
-                addOption("--newline")
-                addOption("--concurrent-fragments", "3")
-                addOption("--sleep-requests", "1")
-                addOption("--http-chunk-size", "10M")
-                addOption("--extractor-args", "youtube:skip=translated_subs")
-                addOption("--socket-timeout", "20")
-                addOption("--retries", "3")
-                addOption("--fragment-retries", "3")
-                addOption("-f", formatSelector(resolution.maxHeight))
-                addOption("--merge-output-format", "mp4")
-                addOption("-o", outTemplate)
+        var lastError: Exception? = null
+        for (profileIdx in CLIENT_PROFILES.indices) {
+            val (profileLabel, extractorArgs) = CLIENT_PROFILES[profileIdx]
+            try {
+                onProgress(2, null, null, if (profileIdx == 0) "Downloading source once (${resolution.label})..." else "Retrying source ($profileLabel)...")
+                val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-warnings")
+                    addOption("--no-mtime")
+                    addOption("--no-part")
+                    addOption("--no-check-certificates")
+                    addOption("--newline")
+                    addOption("--concurrent-fragments", "3")
+                    addOption("--sleep-requests", "1")
+                    addOption("--http-chunk-size", "10M")
+                    addOption("--extractor-args", extractorArgs)
+                    if (profileIdx > 0) addOption("--no-cache-dir")
+                    addOption("--socket-timeout", "20")
+                    addOption("--retries", "3")
+                    addOption("--fragment-retries", "3")
+                    addOption("-f", formatSelector(resolution.maxHeight))
+                    addOption("--merge-output-format", "mp4")
+                    addOption("-o", outTemplate)
+                }
+                YoutubeDL.getInstance().execute(request = request, processId = ACTIVE_PROCESS_ID) { progress, etaInSeconds, line ->
+                    val rawPct = progress.toInt().coerceIn(0, 100)
+                    val speed = parseSpeed(line)
+                    val stage = if (line.contains("Merging", ignoreCase = true)) "Merging source video & audio..." else "Downloading source once ($rawPct%)..."
+                    onProgress((rawPct * 60) / 100, etaInSeconds.takeIf { it > 0L }, speed, stage)
+                }
+                val downloaded = cacheDir.listFiles()?.filter { it.isFile && it.length() > 0L }?.maxByOrNull { it.lastModified() }
+                    ?: return@withContext Result.failure(IOException("Source video download produced no file."))
+                cachedSourceVideo = cacheKey to downloaded
+                return@withContext Result.success(downloaded)
+            } catch (e: Exception) {
+                lastError = e
+                val rawMsg = e.stackTraceToString()
+                if (isStreamBlockedOr403(rawMsg) && profileIdx < CLIENT_PROFILES.lastIndex) {
+                    ErrorLogStore.append(context, "SOURCE_RETRY", "Client '$profileLabel' returned 403/format error; trying fallback client...")
+                    cacheDir.listFiles()?.forEach { it.delete() }
+                    continue
+                }
+                break
             }
-            YoutubeDL.getInstance().execute(request = request, processId = ACTIVE_PROCESS_ID) { progress, etaInSeconds, line ->
-                val rawPct = progress.toInt().coerceIn(0, 100)
-                val speed = parseSpeed(line)
-                val stage = if (line.contains("Merging", ignoreCase = true)) "Merging source video & audio..." else "Downloading source once ($rawPct%)..."
-                onProgress((rawPct * 60) / 100, etaInSeconds.takeIf { it > 0L }, speed, stage)
-            }
-            val downloaded = cacheDir.listFiles()?.filter { it.isFile && it.length() > 0L }?.maxByOrNull { it.lastModified() }
-                ?: return@withContext Result.failure(IOException("Source video download produced no file."))
-            cachedSourceVideo = cacheKey to downloaded
-            Result.success(downloaded)
-        } catch (e: Exception) {
-            cacheDir.deleteRecursively()
-            Result.failure(e)
         }
+        cacheDir.deleteRecursively()
+        Result.failure(lastError ?: IOException("Source video download failed."))
     }
 
     suspend fun downloadClipItem(
@@ -529,14 +691,21 @@ object YouTubeRepository {
         val lang = AiProviderStore.getCaptionLanguage(context)
 
         var lastError: Exception? = null
-        for (attempt in 0..1) {
+        var runtimeRepaired = false
+        for (profileIdx in CLIENT_PROFILES.indices) {
+            val (profileLabel, extractorArgs) = CLIENT_PROFILES[profileIdx]
             try {
+                clipTempDir.listFiles()?.filter { !it.extension.equals("srt", true) }?.forEach { it.delete() }
+
                 val trimmedSrtFile: File? = if (item.includeCaptions) {
-                    val fullSrt = ensureSubtitlesCached(context, metadata, lang, onProgress)
-                    if (fullSrt != null) {
-                        val trimmed = SrtHelper.trimSrt(fullSrt.readText(Charsets.UTF_8), item.startSeconds, item.endSeconds)
-                        if (trimmed.isNotBlank()) File(clipTempDir, "clip.srt").apply { writeText(trimmed, Charsets.UTF_8) } else null
-                    } else null
+                    val existingSrt = File(clipTempDir, "clip.srt").takeIf { it.exists() && it.length() > 0L }
+                    if (existingSrt != null) existingSrt else {
+                        val fullSrt = ensureSubtitlesCached(context, metadata, lang, onProgress)
+                        if (fullSrt != null) {
+                            val trimmed = SrtHelper.trimSrt(fullSrt.readText(Charsets.UTF_8), item.startSeconds, item.endSeconds)
+                            if (trimmed.isNotBlank()) File(clipTempDir, "clip.srt").apply { writeText(trimmed, Charsets.UTF_8) } else null
+                        } else null
+                    }
                 } else null
 
                 val rawFile: File = if (strategy == DownloadMode.DOWNLOAD_ONCE) {
@@ -548,12 +717,26 @@ object YouTubeRepository {
                     if (cutRes.isFailure) throw cutRes.exceptionOrNull() ?: IOException("Local cut failed.")
                     localCut
                 } else {
-                    onProgress(5, null, null, "Resolving cached stream link...")
-                    val cachedUrls = resolveDirectStreams(context, metadata, item.resolution)
+                    onProgress(5, null, null, if (profileIdx == 0) "Resolving stream link..." else "Trying fallback client ($profileLabel)...")
+                    val cachedUrls = resolveDirectStreams(context, metadata, item.resolution, profileLabel, extractorArgs, noCacheDir = profileIdx > 0)
                     val fastCutFile = File(clipTempDir, "stream_cut.mp4")
                     val usedFastStream = if (cachedUrls != null) {
-                        onProgress(20, null, null, "Downloading clip (stream cache)...")
-                        val streamRes = runRemoteStreamCut(context, cachedUrls.videoUrl, cachedUrls.audioUrl, fastCutFile, item.startSeconds, clipDuration)
+                        onProgress(20, null, null, "Downloading clip ($profileLabel)...")
+                        val streamRes = runRemoteStreamCut(
+                            context = context,
+                            videoUrl = cachedUrls.videoUrl,
+                            audioUrl = cachedUrls.audioUrl,
+                            videoHeaders = cachedUrls.videoHeaders,
+                            audioHeaders = cachedUrls.audioHeaders,
+                            outputFile = fastCutFile,
+                            startSeconds = item.startSeconds,
+                            durationSeconds = clipDuration
+                        )
+                        if (streamRes.isFailure) {
+                            // Clear stale cached URL immediately so the next attempt fetches a fresh link.
+                            streamCache = null
+                            ErrorLogStore.append(context, "STREAM_CUT_FALLBACK", "Client '$profileLabel' ffmpeg stream cut failed: ${streamRes.exceptionOrNull()?.message}")
+                        }
                         streamRes.isSuccess && fastCutFile.exists() && fastCutFile.length() > 0L
                     } else false
 
@@ -570,7 +753,9 @@ object YouTubeRepository {
                             addOption("--concurrent-fragments", "3")
                             addOption("--sleep-requests", "1")
                             addOption("--http-chunk-size", "10M")
-                            addOption("--extractor-args", "youtube:skip=translated_subs")
+                            addOption("--extractor-args", extractorArgs)
+                            if (profileIdx > 0) addOption("--no-cache-dir")
+                            addOption("--downloader-args", "ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5")
                             addOption("--socket-timeout", "20")
                             addOption("--retries", "3")
                             addOption("--fragment-retries", "3")
@@ -619,9 +804,17 @@ object YouTubeRepository {
             } catch (e: Exception) {
                 lastError = e
                 val rawMsg = e.stackTraceToString()
-                if (attempt == 0 && (ErrorClassifier.isCorruptedRuntime(rawMsg) || rawMsg.contains("libandroid-support.so", ignoreCase = true) || rawMsg.contains("CANNOT LINK EXECUTABLE", ignoreCase = true))) {
+                if (!runtimeRepaired && isRuntimeLinkError(rawMsg)) {
+                    runtimeRepaired = true
                     onProgress(0, null, null, "Repairing yt-dlp engine...")
                     if (repairYtDlpRuntime(context).isSuccess) continue
+                }
+                if (isStreamBlockedOr403(rawMsg) && profileIdx < CLIENT_PROFILES.lastIndex) {
+                    streamCache = null
+                    val nextLabel = CLIENT_PROFILES[profileIdx + 1].first
+                    ErrorLogStore.append(context, "DOWNLOAD_RETRY", "Client '$profileLabel' got 403/format error on clip ${item.number}; retrying with '$nextLabel'...")
+                    onProgress(2, null, null, "YouTube blocked '$profileLabel', retrying ($nextLabel)...")
+                    continue
                 }
                 clipTempDir.deleteRecursively()
                 ErrorLogStore.append(context, "DOWNLOAD_CLIP_${item.number}", rawMsg)
@@ -637,10 +830,20 @@ object YouTubeRepository {
         return runFfmpeg(context, cmd, outputFile, "Stream-copy cut")
     }
 
-    private fun runRemoteStreamCut(context: Context, videoUrl: String, audioUrl: String?, outputFile: File, startSeconds: Long, durationSeconds: Long): Result<File> {
-        val cmd = mutableListOf("-y", "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-ss", startSeconds.toString(), "-i", videoUrl)
+    private fun runRemoteStreamCut(
+        context: Context,
+        videoUrl: String,
+        audioUrl: String?,
+        videoHeaders: Map<String, String>,
+        audioHeaders: Map<String, String>,
+        outputFile: File,
+        startSeconds: Long,
+        durationSeconds: Long
+    ): Result<File> {
+        val cmd = mutableListOf("-y")
+        appendFfmpegInputWithHeaders(cmd, videoUrl, videoHeaders, startSeconds)
         if (!audioUrl.isNullOrBlank()) {
-            cmd.addAll(listOf("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-ss", startSeconds.toString(), "-i", audioUrl))
+            appendFfmpegInputWithHeaders(cmd, audioUrl, audioHeaders, startSeconds)
         }
         cmd.addAll(listOf("-t", durationSeconds.toString(), "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", outputFile.absolutePath))
         return runFfmpeg(context, cmd, outputFile, "Remote stream-copy cut")
