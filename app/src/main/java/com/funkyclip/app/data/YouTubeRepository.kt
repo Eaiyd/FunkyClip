@@ -75,14 +75,24 @@ object YouTubeRepository {
         cachedComments = null
         cachedAudioEnergy = null
     }
-
+    private fun hasRequiredRuntimeLibs(appCtx: Context): Boolean {
+            val pythonDir = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python")
+            val supportLib = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib/libandroid-support.so")
+            return pythonDir.exists() && supportLib.exists()
+    }
+    private fun clearRuntimeState(appCtx: Context) {
+        listOf(File(appCtx.noBackupFilesDir, "youtubedl-android"), File(appCtx.filesDir, "youtubedl-android")).forEach { if (it.exists()) it.deleteRecursively() }
+        appCtx.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+    
     suspend fun ensureInitialized(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
-        if (isInitialized) return@withContext Result.success(Unit)
+        val appCtx = context.applicationContext
+        if (isInitialized && hasRequiredRuntimeLibs(appCtx)) return@withContext Result.success(Unit)
         initMutex.withLock {
-            if (isInitialized) return@withLock Result.success(Unit)
+            if (isInitialized && hasRequiredRuntimeLibs(appCtx)) return@withContext Result.success(Unit)
             try {
-                YoutubeDL.getInstance().init(context.applicationContext)
-                FFmpeg.getInstance().init(context.applicationContext)
+                if (!hasRequiredRuntimeLibs(appCtx)) clearRuntimeState(appCtx); YoutubeDL.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx); if (!hasRequiredRuntimeLibs(appCtx)) throw IOException("Missing Python runtime library libandroid-support.so after initialization.")
                 isInitialized = true
                 initError = null
                 Result.success(Unit)
@@ -98,19 +108,15 @@ object YouTubeRepository {
         initMutex.withLock {
             try {
                 val appCtx = context.applicationContext
-                listOf(
-                    File(appCtx.noBackupFilesDir, "youtubedl-android/yt-dlp"),
-                    File(appCtx.noBackupFilesDir, "youtubedl-android/packages"),
-                    File(appCtx.filesDir, "youtubedl-android/yt-dlp")
-                ).forEach { if (it.exists()) it.deleteRecursively() }
+                clearRuntimeState(appCtx)
                 isInitialized = false
                 streamCache = null
                 YoutubeDL.getInstance().init(appCtx)
-                FFmpeg.getInstance().init(appCtx)
+                FFmpeg.getInstance().init(appCtx); if (!hasRequiredRuntimeLibs(appCtx)) throw IOException("libandroid-support.so still missing after clean re-extraction (nativeLibraryDir=${appCtx.applicationInfo.nativeLibraryDir}).")
                 isInitialized = true
                 initError = null
                 val version = getInstalledVersion(appCtx)
-                ErrorLogStore.append(appCtx, "REPAIR_YTDLP", "Re-extracted clean yt-dlp runtime ($version).")
+                ErrorLogStore.append(appCtx, "REPAIR_YTDLP", "Re-extracted clean Python + yt-dlp runtime ($version).")
                 Result.success("Repaired yt-dlp engine ($version)")
             } catch (e: Exception) {
                 isInitialized = false
@@ -209,7 +215,7 @@ object YouTubeRepository {
                 } catch (e: Exception) {
                     lastError = e
                     val rawMsg = e.stackTraceToString()
-                    if (attempt == 0 && ErrorClassifier.isCorruptedRuntime(rawMsg)) {
+                    if (attempt == 0 && (ErrorClassifier.isCorruptedRuntime(rawMsg) || rawMsg.contains("libandroid-support.so", ignoreCase = true) || rawMsg.contains("CANNOT LINK EXECUTABLE", ignoreCase = true))) {
                         ErrorLogStore.append(context, "AUTO_REPAIR", "Detected EOFError/zipimport corruption. Repairing yt-dlp and retrying...")
                         val repair = repairYtDlpRuntime(context)
                         if (repair.isSuccess) continue
@@ -613,7 +619,7 @@ object YouTubeRepository {
             } catch (e: Exception) {
                 lastError = e
                 val rawMsg = e.stackTraceToString()
-                if (attempt == 0 && ErrorClassifier.isCorruptedRuntime(rawMsg)) {
+                if (attempt == 0 && (ErrorClassifier.isCorruptedRuntime(rawMsg) || rawMsg.contains("libandroid-support.so", ignoreCase = true) || rawMsg.contains("CANNOT LINK EXECUTABLE", ignoreCase = true))) {
                     onProgress(0, null, null, "Repairing yt-dlp engine...")
                     if (repairYtDlpRuntime(context).isSuccess) continue
                 }
