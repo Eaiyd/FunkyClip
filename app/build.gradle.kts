@@ -6,6 +6,22 @@ plugins {
 
 android {
     namespace = "com.funkyclip.app"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.funkyclip.app"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 10
+        versionName = "1.4.3"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
     signingConfigs {
         create("persistent") {
             val keystorePath = System.getenv("KEYSTORE_PATH")
@@ -36,10 +52,6 @@ android {
             if (hasKeystore) {
                 signingConfig = signingConfigs.getByName("persistent")
             }
-        }
-    }
-        debug {
-            isDebuggable = true
         }
     }
 

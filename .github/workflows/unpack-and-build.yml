@@ -69,8 +69,24 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
+      - name: Decode permanent signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: KEYSTORE_BASE64 secret is missing"
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/funkyclip.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/funkyclip.keystore" >> "$GITHUB_ENV"
+
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
+        env:
+          KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
       - name: Upload test reports on failure
         if: failure()
@@ -105,3 +121,15 @@ jobs:
             FunkyClip v1.4.0 release with in-app self-updater, new FC vector logo, locked top heatmap peaks, parallel chunked AI scan, two-pass critic, sentence-boundary snapping, dead-air detection, multi-language captions, tap-to-clip heatmap timeline, and local Taste Memory.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Clean up old releases (keep latest 3)
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OLD_TAGS=$(gh release list --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName')
+          for tag in $OLD_TAGS; do
+            echo "Deleting old release and tag: $tag"
+            gh release delete "$tag" --cleanup-tag --yes
+          done
