@@ -96,7 +96,7 @@ jobs:
           font = None
           for fp in font_paths:
               if Path(fp).exists():
-                  font = ImageFont.truetype(fp, 24)
+                  font = ImageFont.truetype(fp, 44)
                   break
           if font is None:
               font = ImageFont.load_default()
@@ -104,15 +104,15 @@ jobs:
           bbox = draw.textbbox((0, 0), ver, font=font)
           tw = bbox[2] - bbox[0]
           th = bbox[3] - bbox[1]
-          pad_x, pad_y = 14, 6
+          pad_x, pad_y = 22, 12
           pw = tw + pad_x * 2
           ph = th + pad_y * 2
           x0 = (size - pw) // 2
-          y0 = 310
+          y0 = 282
           x1 = x0 + pw
           y1 = y0 + ph
 
-          draw.rounded_rectangle([x0, y0, x1, y1], radius=ph // 2, fill=(13, 14, 18, 235), outline=(255, 87, 34, 255), width=3)
+          draw.rounded_rectangle([x0, y0, x1, y1], radius=ph // 2, fill=(10, 12, 18, 252), outline=(255, 107, 44, 255), width=5)
           tx = x0 + pad_x - bbox[0]
           ty = y0 + pad_y - bbox[1]
           draw.text((tx, ty), ver, font=font, fill=(255, 255, 255, 255))
