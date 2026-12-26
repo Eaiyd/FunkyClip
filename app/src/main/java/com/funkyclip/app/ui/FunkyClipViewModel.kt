@@ -80,7 +80,7 @@ data class FunkyUiState(
     val promptTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE, val aiProvider: com.funkyclip.app.data.AiPromptClipFinder.Provider = com.funkyclip.app.data.AiPromptClipFinder.Provider.GEMINI, val aiApiKey: String = "", val aiBaseUrl: String = "", val aiModel: String = PrefsStore.DEFAULT_AI_MODEL, val aiDefaultPrompt: String = PrefsStore.DEFAULT_AI_PROMPT, val cropMode: com.funkyclip.app.data.CropMode = com.funkyclip.app.data.CropMode.ORIGINAL, val prefer1080p: Boolean = false, val aiPromptInput: String = PrefsStore.DEFAULT_AI_PROMPT, val isFindingAiClips: Boolean = false, val aiFinderMessage: String? = null,
     val fetchedModels: List<String> = emptyList(),
     val isFetchingModels: Boolean = false,
-    val aiModelFetchMessage: String? = null,
+    val availableAiModels: List<String> = emptyList(), val isFetchingAiModels: Boolean = false, val aiModelFetchMessage: String = "",
     val tasteMemoryCount: Int = 0,
     val isCheckingUpdate: Boolean = false,
     val isDownloadingUpdate: Boolean = false,
@@ -372,7 +372,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun fetchModelsForProvider(baseUrl: String, apiKey: String) {
+    fun fetchAiModels() { val st = _uiState.value; if (st.isFetchingAiModels) return; val baseUrl = st.aiBaseUrl.trim(); val apiKey = st.aiApiKey.trim(); if (baseUrl.isBlank() || apiKey.isBlank()) { _uiState.update { it.copy(aiModelFetchMessage = "Enter Base URL and API Key first.") }; return }; _uiState.update { it.copy(isFetchingAiModels = true, aiModelFetchMessage = "Fetching models...") }; viewModelScope.launch { com.funkyclip.app.data.AiPromptClipFinder.fetchAvailableModels(baseUrl, apiKey).fold(onSuccess = { models -> val selected = st.aiModel.takeIf { it.isNotBlank() && models.contains(it) } ?: models.firstOrNull().orEmpty(); if (selected.isNotBlank() && selected != st.aiModel) { PrefsStore.setAiModel(getApplication(), selected) }; _uiState.update { it.copy(isFetchingAiModels = false, availableAiModels = models, aiModel = selected, aiModelFetchMessage = "Loaded ${models.size} model${if (models.size == 1) "" else "s"}") } }, onFailure = { err -> _uiState.update { it.copy(isFetchingAiModels = false, aiModelFetchMessage = err.message ?: "Failed to fetch models.") } }) } }; fun fetchModelsForProvider(baseUrl: String, apiKey: String) {
         if (_uiState.value.isFetchingModels) return
         _uiState.update { it.copy(isFetchingModels = true, aiModelFetchMessage = "Fetching available models...", fetchedModels = emptyList()) }
         viewModelScope.launch {
