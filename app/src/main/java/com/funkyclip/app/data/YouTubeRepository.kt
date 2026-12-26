@@ -189,7 +189,7 @@ object YouTubeRepository {
             streamCache = null
             PrefsStore.saveYtDlpUpdatedNow(context)
             val version = getInstalledVersion(context)
-            val message = when (status) {
+            ErrorLogStore.append(context, "UPDATE_YTDLP", "channel=$usedChannel, status=${status?.name ?: "NULL"}, version=$version"); val message = when (status) {
                 YoutubeDL.UpdateStatus.DONE -> "Updated yt-dlp to $version"
                 YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Already up to date ($version)"
                 null -> "Update finished ($version)"
