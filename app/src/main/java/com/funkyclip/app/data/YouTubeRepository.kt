@@ -39,8 +39,8 @@ object YouTubeRepository {
      */
     private val CLIENT_PROFILES = listOf(
         "default" to "youtube:skip=translated_subs",
-        "tv_web" to "youtube:skip=translated_subs;player_client=tv,web_embedded,web",
-        "android_vr_mweb" to "youtube:skip=translated_subs;player_client=android_vr,mweb"
+        "default_web_embedded" to "youtube:skip=translated_subs;player_client=default,web_embedded"
+        
     )
 
     private data class CachedStreamUrls(
@@ -227,7 +227,7 @@ object YouTubeRepository {
                 try {
                     val request = YoutubeDLRequest(canonicalUrl).apply {
                         addOption("--no-playlist")
-                        addOption("--no-warnings")
+                        addOption("--verbose")
                         addOption("--no-check-formats")
                         addOption("--no-call-home")
                         addOption("--skip-download")
@@ -263,7 +263,7 @@ object YouTubeRepository {
                     cachedMetadata = videoId to meta
                     return@withContext Result.success(meta)
                 } catch (e: Exception) {
-                    lastError = e
+                    if (lastError == null) lastError = e
                     val rawMsg = e.stackTraceToString()
                     if (!runtimeRepaired && isRuntimeLinkError(rawMsg)) {
                         runtimeRepaired = true
@@ -337,7 +337,7 @@ object YouTubeRepository {
             val outTemplate = File(audioDir, "audio.%(ext)s").absolutePath
             val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                 addOption("--no-playlist")
-                addOption("--no-warnings")
+                addOption("--verbose")
                 addOption("--no-part")
                 addOption("--no-check-certificates")
                 addOption("--concurrent-fragments", "3")
@@ -477,7 +477,7 @@ object YouTubeRepository {
             }
             val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                 addOption("--no-playlist")
-                addOption("--no-warnings")
+                addOption("--verbose")
                 addOption("--extractor-args", "youtube:skip=translated_subs")
                 addOption("--sleep-subtitles", "3")
                 addOption("--sleep-requests", "1")
@@ -496,7 +496,7 @@ object YouTubeRepository {
                 onProgress(3, null, null, "Fetching auto captions (${language.label})...")
                 val autoRequest = YoutubeDLRequest(metadata.canonicalUrl).apply {
                     addOption("--no-playlist")
-                    addOption("--no-warnings")
+                    addOption("--verbose")
                     addOption("--extractor-args", "youtube:skip=translated_subs")
                     addOption("--sleep-subtitles", "5")
                     addOption("--sleep-requests", "1")
@@ -542,7 +542,7 @@ object YouTubeRepository {
         return try {
             val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                 addOption("--no-playlist")
-                addOption("--no-warnings")
+                addOption("--verbose")
                 addOption("--no-check-certificates")
                 addOption("--skip-download")
                 addOption("--dump-single-json")
@@ -616,7 +616,7 @@ object YouTubeRepository {
                 onProgress(2, null, null, if (profileIdx == 0) "Downloading source once (${resolution.label})..." else "Retrying source ($profileLabel)...")
                 val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                     addOption("--no-playlist")
-                    addOption("--no-warnings")
+                    addOption("--verbose")
                     addOption("--no-mtime")
                     addOption("--no-part")
                     addOption("--no-check-certificates")
@@ -644,7 +644,7 @@ object YouTubeRepository {
                 cachedSourceVideo = cacheKey to downloaded
                 return@withContext Result.success(downloaded)
             } catch (e: Exception) {
-                lastError = e
+                if (lastError == null) lastError = e
                 val rawMsg = e.stackTraceToString()
                 if (isStreamBlockedOr403(rawMsg) && profileIdx < CLIENT_PROFILES.lastIndex) {
                     ErrorLogStore.append(context, "SOURCE_RETRY", "Client '$profileLabel' returned 403/format error; trying fallback client...")
@@ -688,7 +688,7 @@ object YouTubeRepository {
 
         val isCrop = item.aspectRatio.isVerticalCrop
         val clipDuration = (item.endSeconds - item.startSeconds).coerceAtLeast(1L)
-        val lang = AiProviderStore.getCaptionLanguage(context)
+        val lang = AiProviderStore.getCaptionLanguage(context); val updateRes = updateYtDlp(context); ErrorLogStore.append(context, "YTDLP_VERSION", "Using yt-dlp version: ${getInstalledVersion(context)} (${updateRes.getOrElse { "update failed: ${it.message}" }})")
 
         var lastError: Exception? = null
         var runtimeRepaired = false
@@ -745,7 +745,7 @@ object YouTubeRepository {
                         val sectionArg = TimeUtils.toDownloadSectionArg(item.startSeconds, item.endSeconds)
                         val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                             addOption("--no-playlist")
-                            addOption("--no-warnings")
+                            addOption("--verbose")
                             addOption("--no-mtime")
                             addOption("--no-part")
                             addOption("--no-check-certificates")
@@ -802,7 +802,7 @@ object YouTubeRepository {
                 clipTempDir.deleteRecursively()
                 return@withContext Result.success(saved)
             } catch (e: Exception) {
-                lastError = e
+                if (lastError == null) lastError = e
                 val rawMsg = e.stackTraceToString()
                 if (!runtimeRepaired && isRuntimeLinkError(rawMsg)) {
                     runtimeRepaired = true
@@ -812,7 +812,7 @@ object YouTubeRepository {
                 if (isStreamBlockedOr403(rawMsg) && profileIdx < CLIENT_PROFILES.lastIndex) {
                     streamCache = null
                     val nextLabel = CLIENT_PROFILES[profileIdx + 1].first
-                    ErrorLogStore.append(context, "DOWNLOAD_RETRY", "Client '$profileLabel' got 403/format error on clip ${item.number}; retrying with '$nextLabel'...")
+                    ErrorLogStore.append(context, "DOWNLOAD_RETRY", "Client '$profileLabel' got 403/format error on clip ${item.number}; retrying with '$nextLabel'... | $rawMsg")
                     onProgress(2, null, null, "YouTube blocked '$profileLabel', retrying ($nextLabel)...")
                     continue
                 }
@@ -916,7 +916,7 @@ object YouTubeRepository {
             try {
                 val request = YoutubeDLRequest(metadata.canonicalUrl).apply {
                     addOption("--no-playlist")
-                    addOption("--no-warnings")
+                    addOption("--verbose")
                     addOption("--no-check-formats")
                     addOption("--skip-download")
                     addOption("--dump-single-json")
