@@ -74,7 +74,7 @@ fun HomeScreen(
     onContinue: () -> Unit,
     onOpenSettings: () -> Unit,
     onUpdateYtDlp: () -> Unit,
-    onPreviewVideo: (String) -> Unit
+    onPreviewVideo: (String) -> Unit, onOpenDownloads: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
 
@@ -88,7 +88,7 @@ fun HomeScreen(
                 ),
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        FrogLogo(modifier = Modifier.size(32.dp))
+                        FrogLogo()
                         Spacer(Modifier.width(10.dp))
                         Text(
                             text = "FunkyClip",
@@ -98,7 +98,7 @@ fun HomeScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onOpenSettings) {
+                    TextButton(onClick = onOpenDownloads) { Text("Queue", color = FunkyColors.Ember, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }; IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
                             contentDescription = "Settings",
