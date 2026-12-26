@@ -97,7 +97,7 @@ onOpenDownloads = vm::openDownloads,
                             onVoteClipFeedback = vm::voteClipFeedback,
                             onUpdateClipRange = vm::updateClipRange,
                             onUpdateClipCropPosition = vm::updateClipCropPosition,
-                            onStartDownloads = vm::startDownloads,
+                            onStartDownloads = vm::startDownloads, cropMode = uiState.cropMode, prefer1080p = uiState.prefer1080p, aiPromptInput = uiState.aiPromptInput, isFindingAiClips = uiState.isFindingAiClips, aiFinderMessage = uiState.aiFinderMessage, onCropModeChanged = vm::onCropModeChanged, onPrefer1080pChanged = vm::onPrefer1080pChanged, onAiPromptInputChanged = vm::onAiPromptInputChanged, onFindClipsWithAi = vm::findClipsWithAiPrompt,
                             onPreviewMoment = { baseUrl, startSec ->
                                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$baseUrl&t=${startSec}s"))) }
                             }
@@ -137,7 +137,7 @@ onOpenDownloads = vm::openDownloads,
                             onToggleAiProvider = vm::toggleAiProvider,
                             onSavePromptTemplate = vm::onSavePromptTemplate,
                             onCheckAppUpdate = vm::checkForAppUpdate,
-                            onDownloadInstallUpdate = vm::downloadAndInstallUpdate,
+                            onDownloadInstallUpdate = vm::downloadAndInstallUpdate, aiProvider = uiState.aiProvider, aiApiKey = uiState.aiApiKey, aiBaseUrl = uiState.aiBaseUrl, aiModel = uiState.aiModel, aiDefaultPrompt = uiState.aiDefaultPrompt, onAiProviderChanged = vm::onAiProviderChanged, onAiApiKeyChanged = vm::onAiApiKeyChanged, onAiBaseUrlChanged = vm::onAiBaseUrlChanged, onAiModelChanged = vm::onAiModelChanged, onAiDefaultPromptChanged = vm::onAiDefaultPromptChanged,
                             onOpenUrl = { url -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
                         )
                     }
