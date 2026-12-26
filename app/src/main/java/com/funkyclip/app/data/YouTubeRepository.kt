@@ -185,7 +185,7 @@ object YouTubeRepository {
         val initRes = ensureInitialized(context)
         if (initRes.isFailure) return@withContext Result.failure(initRes.exceptionOrNull() ?: IllegalStateException("Init failed"))
         try {
-            val status = YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            var usedChannel = "NIGHTLY"; val status = try { YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.NIGHTLY) } catch (nightlyErr: Exception) { ErrorLogStore.append(context, "UPDATE_YTDLP", "NIGHTLY failed: ${nightlyErr.message.orEmpty()}; falling back to STABLE"); usedChannel = "STABLE"; YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE) }
             streamCache = null
             PrefsStore.saveYtDlpUpdatedNow(context)
             val version = getInstalledVersion(context)
@@ -365,7 +365,7 @@ object YouTubeRepository {
             val libPaths = listOf(
                 context.applicationInfo.nativeLibraryDir,
                 File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath,
-                File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath
+                File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath, File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib").absolutePath, File(context.filesDir, "youtubedl-android/packages/python/usr/lib").absolutePath
             ).filter { File(it).exists() }
 
             val pb = ProcessBuilder(cmd).apply {
@@ -878,7 +878,7 @@ object YouTubeRepository {
         val libPaths = listOf(
             context.applicationInfo.nativeLibraryDir,
             File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath,
-            File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath
+            File(context.filesDir, "youtubedl-android/packages/ffmpeg/usr/lib").absolutePath, File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib").absolutePath, File(context.filesDir, "youtubedl-android/packages/python/usr/lib").absolutePath
         ).filter { File(it).exists() }
         val pb = ProcessBuilder(cmd).apply {
             redirectErrorStream(true)
