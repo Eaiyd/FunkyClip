@@ -666,7 +666,7 @@ object YouTubeRepository {
             )
         }
 
-        val isCrop = item.aspectRatio.isVerticalCrop
+        val activeCropMode = PrefsStore.getCropMode(context); val isCrop = item.aspectRatio.isVerticalCrop || activeCropMode != CropMode.ORIGINAL; val effectiveResolution = if (PrefsStore.isPrefer1080p(context)) ResolutionOption.P1080 else item.resolution
         val clipDuration = (item.endSeconds - item.startSeconds).coerceAtLeast(1L)
         val lang = AiProviderStore.getCaptionLanguage(context); val updateRes = updateYtDlp(context); ErrorLogStore.append(context, "YTDLP_VERSION", "Using yt-dlp version: ${getInstalledVersion(context)} (${updateRes.getOrElse { "update failed: ${it.message}" }})")
 
@@ -739,7 +739,7 @@ object YouTubeRepository {
                             addOption("--socket-timeout", "20")
                             addOption("--retries", "3")
                             addOption("--fragment-retries", "3")
-                            addOption("-f", formatSelector(item.resolution.maxHeight))
+                            addOption("-f", formatSelector(if (PrefsStore.isPrefer1080p(context)) 1080 else item.resolution.maxHeight))
                             addOption("--merge-output-format", "mp4")
                             addOption("--download-sections", sectionArg)
                             addOption("-o", rawTemplate)
@@ -769,7 +769,7 @@ object YouTubeRepository {
                     }
                     onProgress(76, null, null, stageMsg)
                     val processedFile = File(clipTempDir, "processed.mp4")
-                    val procRes = runVideoTransform(context, rawFile, processedFile, isCrop, item.resolution, item.cropPosition, trimmedSrtFile)
+                    val procRes = runVideoTransform(context, rawFile, processedFile, isCrop, effectiveResolution, item.cropPosition, trimmedSrtFile, activeCropMode)
                     if (procRes.isSuccess) processedFile
                     else if (!isCrop && trimmedSrtFile != null) {
                         ErrorLogStore.append(context, "CAPTIONS_SKIPPED", procRes.exceptionOrNull()?.message.orEmpty())
@@ -829,9 +829,9 @@ object YouTubeRepository {
         return runFfmpeg(context, cmd, outputFile, "Remote stream-copy cut")
     }
 
-    private fun runVideoTransform(context: Context, inputFile: File, outputFile: File, isVerticalCrop: Boolean, resolution: ResolutionOption, cropPosition: Float, srtFile: File?): Result<File> {
+    private suspend fun runVideoTransform(context: Context, inputFile: File, outputFile: File, isVerticalCrop: Boolean, resolution: ResolutionOption, cropPosition: Float, srtFile: File?, cropMode: CropMode = CropMode.ORIGINAL): Result<File> {
         val filters = mutableListOf<String>()
-        if (isVerticalCrop) {
+        if (cropMode == CropMode.SHORTS_AI_FACE_TRACK) { val mmr = android.media.MediaMetadataRetriever(); val dims = try { mmr.setDataSource(inputFile.absolutePath); val w = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0; val h = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0; w to h } catch (_: Exception) { 0 to 0 } finally { runCatching { mmr.release() } }; val kfs = SmartReframeProcessor.analyzeFaces(inputFile.absolutePath); filters.add(SmartReframeProcessor.buildCropFilter(kfs, dims.first, dims.second)) } else if (cropMode == CropMode.SHORTS_CENTER) { filters.add("crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=1080:1920:flags=lanczos") } else if (isVerticalCrop) {
             val pan = String.format(Locale.US, "%.3f", cropPosition.coerceIn(0f, 1f))
             val w = resolution.verticalWidth
             val h = resolution.verticalHeight
