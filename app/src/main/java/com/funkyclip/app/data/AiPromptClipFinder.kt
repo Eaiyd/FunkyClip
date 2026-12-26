@@ -13,10 +13,15 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Finds clip suggestions from video metadata, heatmap summaries, and transcript excerpts
- * using a user-supplied LLM API key. Uses only OkHttp and org.json (no extra dependencies).
+ * using a user-supplied Base URL + API key. Uses a unified OpenAI-compatible API flow
+ * (DeepSeek, OpenRouter, Groq, RelayModels, Gemini OpenAI-compat, etc.) with optional
+ * native Gemini fallback when a non-/openai generativelanguage.googleapis.com URL is passed.
+ * Uses only OkHttp and org.json (no extra dependencies).
  */
 object AiPromptClipFinder {
 
+    private const val DEFAULT_OPENAI_BASE_URL = "https://api.deepseek.com/v1"
+    private const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     private val httpClient: OkHttpClient by lazy {
@@ -33,7 +38,7 @@ object AiPromptClipFinder {
     }
 
     data class Config(
-        val provider: Provider,
+        val provider: Provider = Provider.OPENAI_COMPATIBLE,
         val apiKey: String,
         val model: String = defaultModel(provider),
         val baseUrl: String? = null
@@ -52,9 +57,82 @@ object AiPromptClipFinder {
     }
 
     /**
-     * Queries the configured LLM provider and returns clip suggestions with timestamps
-     * clamped to [0, durationSec]. Throws [IllegalArgumentException] if the API key is blank
-     * or [IOException] on network/HTTP errors.
+     * Normalizes a user-supplied API base URL by trimming whitespace, stripping trailing slashes,
+     * and removing any accidental `/chat/completions` or `/models` suffix.
+     */
+    fun normalizeBaseUrl(rawBaseUrl: String?, fallback: String = DEFAULT_OPENAI_BASE_URL): String {
+        val trimmed = rawBaseUrl?.trim()?.trimEnd('/').orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        return trimmed
+            .removeSuffix("/chat/completions")
+            .removeSuffix("/models")
+            .trimEnd('/')
+    }
+
+    private fun isNativeGeminiUrl(normalizedBaseUrl: String): Boolean =
+        normalizedBaseUrl.contains("generativelanguage.googleapis.com", ignoreCase = true) &&
+            !normalizedBaseUrl.contains("/openai", ignoreCase = true)
+
+    /**
+     * Fetches available model IDs from `<normalizedBaseUrl>/models` using
+     * `Authorization: Bearer <apiKey>`. Parses `data[].id` (distinct and sorted cleanly)
+     * and returns the list or a descriptive HTTP/network/parse error.
+     */
+    suspend fun fetchAvailableModels(
+        baseUrl: String,
+        apiKey: String
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            require(cleanKey.isNotEmpty()) { "API key must not be empty." }
+
+            val cleanBaseUrl = baseUrl.trim().trimEnd('/')
+            require(cleanBaseUrl.isNotEmpty()) { "Base URL must not be empty." }
+
+            val normalizedRoot = normalizeBaseUrl(cleanBaseUrl)
+            val url = "$normalizedRoot/models"
+
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $cleanKey")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(
+                        "Failed to fetch models (HTTP ${response.code}): ${bodyStr.take(300)}"
+                    )
+                }
+
+                val json = JSONObject(bodyStr)
+                val dataArray = json.optJSONArray("data")
+                    ?: throw IOException("Invalid /models response: missing 'data' array.")
+
+                val models = mutableListOf<String>()
+                for (i in 0 until dataArray.length()) {
+                    val item = dataArray.optJSONObject(i) ?: continue
+                    val id = item.optString("id").trim()
+                    if (id.isNotEmpty()) {
+                        models.add(id)
+                    }
+                }
+
+                val sorted = models.distinct().sorted()
+                if (sorted.isEmpty()) {
+                    throw IOException("No models returned from $url.")
+                }
+                sorted
+            }
+        }
+    }
+
+    /**
+     * Queries the configured OpenAI-compatible `<normalizedBaseUrl>/chat/completions` endpoint
+     * (or native Gemini only when explicitly given a `generativelanguage.googleapis.com` URL
+     * without `/openai`) and returns clip suggestions with timestamps clamped to [0, durationSec].
      */
     suspend fun findClips(
         config: Config,
@@ -78,18 +156,23 @@ object AiPromptClipFinder {
                 transcriptExcerpt = transcriptExcerpt
             )
 
-            val rawText = when (config.provider) {
-                Provider.GEMINI -> callGemini(
+            val rawBase = config.baseUrl?.trim().orEmpty()
+            val useNativeGemini = rawBase.isNotEmpty() && isNativeGeminiUrl(normalizeBaseUrl(rawBase))
+            val selectedModel = config.model.trim().ifBlank { defaultModel(config.provider) }
+
+            val rawText = if (useNativeGemini) {
+                callGemini(
                     apiKey = apiKey,
-                    model = config.model.ifBlank { defaultModel(Provider.GEMINI) },
-                    baseUrl = config.baseUrl,
+                    model = selectedModel,
+                    baseUrl = normalizeBaseUrl(rawBase, DEFAULT_GEMINI_BASE_URL),
                     systemInstruction = systemInstruction,
                     userPrompt = userContent
                 )
-                Provider.OPENAI_COMPATIBLE -> callOpenAiCompatible(
+            } else {
+                callOpenAiCompatible(
                     apiKey = apiKey,
-                    model = config.model.ifBlank { defaultModel(Provider.OPENAI_COMPATIBLE) },
-                    baseUrl = config.baseUrl,
+                    model = selectedModel,
+                    baseUrl = normalizeBaseUrl(rawBase, DEFAULT_OPENAI_BASE_URL),
                     systemInstruction = systemInstruction,
                     userPrompt = userContent
                 )
@@ -132,11 +215,11 @@ object AiPromptClipFinder {
     private fun callGemini(
         apiKey: String,
         model: String,
-        baseUrl: String?,
+        baseUrl: String,
         systemInstruction: String,
         userPrompt: String
     ): String {
-        val root = (baseUrl?.trimEnd('/') ?: "https://generativelanguage.googleapis.com/v1beta")
+        val root = normalizeBaseUrl(baseUrl, DEFAULT_GEMINI_BASE_URL)
         val url = "$root/models/$model:generateContent?key=$apiKey"
 
         val payload = JSONObject().apply {
@@ -189,12 +272,12 @@ object AiPromptClipFinder {
     private fun callOpenAiCompatible(
         apiKey: String,
         model: String,
-        baseUrl: String?,
+        baseUrl: String,
         systemInstruction: String,
         userPrompt: String
     ): String {
-        val root = (baseUrl?.trimEnd('/') ?: "https://api.deepseek.com/v1")
-        val url = if (root.endsWith("/chat/completions")) root else "$root/chat/completions"
+        val root = normalizeBaseUrl(baseUrl, DEFAULT_OPENAI_BASE_URL)
+        val url = "$root/chat/completions"
 
         val payload = JSONObject().apply {
             put("model", model)

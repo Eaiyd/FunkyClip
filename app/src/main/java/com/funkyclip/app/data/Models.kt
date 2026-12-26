@@ -8,7 +8,7 @@ enum class AspectRatioOption(val label: String, val isVerticalCrop: Boolean) {
     ORIGINAL_16_9("Original 16:9", false),
     CROP_9_16("Vertical 9:16", true)
 }
-enum class CropMode(val label: String) { ORIGINAL("Original"), SHORTS_CENTER("9:16 Center"), SHORTS_AI_FACE_TRACK("9:16 AI Track") }
+enum class CropMode(val label: String) { ORIGINAL("Original"), SHORTS_CENTER("9:16 Center"), SHORTS_AI_FACE_TRACK("9:16 Auto-Track") }
 
 enum class ResolutionOption(val label: String, val maxHeight: Int, val verticalWidth: Int, val verticalHeight: Int) {
     P480("480p", 480, 480, 854),
