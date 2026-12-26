@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -149,6 +150,7 @@ fun ClipListScreen(
                     heatmap = activeTimelinePoints,
                     clips = state.clips,
                     durationSeconds = meta.durationSeconds,
+                    onUpdateClipRange = onUpdateClipRange,
                     onTapSecond = { sec ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onAddClipAtTimestamp(sec)
@@ -252,13 +254,38 @@ private fun HeatmapTimelineCard(
     heatmap: List<ReplayRanker.HeatmapPoint>,
     clips: List<ClipDraft>,
     durationSeconds: Long,
-    onTapSecond: (Long) -> Unit
+    onTapSecond: (Long) -> Unit,
+    onUpdateClipRange: (clipId: String, startSec: Long, endSec: Long) -> Unit
 ) {
+    var selectedPreset by remember { mutableStateOf<Long?>(30L) }
+    var selectedClipId by remember(clips) { mutableStateOf(clips.firstOrNull()?.id) }
+    val activeClip = clips.firstOrNull { it.id == selectedClipId } ?: clips.firstOrNull()
+    val presets = listOf(15L to "15s", 30L to "30s", 45L to "45s", 60L to "1m", null to "Custom")
     Surface(shape = RoundedCornerShape(16.dp), color = FunkyColors.Surface, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = FunkyColors.TextPrimary)
                 Text("00:00 — ${TimeUtils.formatTimestamp(durationSeconds)}", fontSize = 11.sp, color = FunkyColors.TextSecondary, style = TabularStyle)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                presets.forEach { (dur, label) ->
+                    val selected = selectedPreset == dur
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) FunkyColors.Ember.copy(alpha = 0.24f) else FunkyColors.SurfaceVariant,
+                        border = BorderStroke(1.dp, if (selected) FunkyColors.Ember else FunkyColors.Divider),
+                        modifier = Modifier.clickable {
+                            selectedPreset = dur
+                            if (dur != null && activeClip != null) {
+                                val maxStart = (durationSeconds - dur).coerceAtLeast(0L)
+                                val newStart = activeClip.startSeconds.coerceIn(0L, maxStart)
+                                onUpdateClipRange(activeClip.id, newStart, (newStart + dur).coerceAtMost(durationSeconds))
+                            }
+                        }
+                    ) {
+                        Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (selected) FunkyColors.Ember else FunkyColors.TextSecondary, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                    }
+                }
             }
             Canvas(
                 modifier = Modifier
@@ -272,6 +299,39 @@ private fun HeatmapTimelineCard(
                                 onTapSecond((ratio * durationSeconds).roundToLong())
                             }
                         }
+                    }
+                    .pointerInput(durationSeconds, clips, selectedClipId, selectedPreset) {
+                        var dragAccumPx = 0f
+                        var dragBaseStart = 0L
+                        var dragTargetId: String? = null
+                        var dragDur = 30L
+                        val safeDur = durationSeconds.coerceAtLeast(1L).toFloat()
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val hit = clips.firstOrNull { c ->
+                                    val sx = (c.startSeconds.toFloat() / safeDur) * size.width
+                                    val ex = (c.endSeconds.toFloat() / safeDur) * size.width
+                                    offset.x in (sx - 12f)..(ex + 12f)
+                                } ?: clips.firstOrNull { it.id == selectedClipId } ?: clips.firstOrNull()
+                                if (hit != null) {
+                                    selectedClipId = hit.id
+                                    dragTargetId = hit.id
+                                    dragBaseStart = hit.startSeconds
+                                    dragDur = (selectedPreset ?: (hit.endSeconds - hit.startSeconds)).coerceIn(1L, durationSeconds.coerceAtLeast(1L))
+                                    dragAccumPx = 0f
+                                }
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                val id = dragTargetId ?: return@detectHorizontalDragGestures
+                                if (size.width > 0 && durationSeconds > 0L) {
+                                    change.consume()
+                                    dragAccumPx += dragAmount
+                                    val deltaSec = ((dragAccumPx / size.width.toFloat()) * durationSeconds.toFloat()).roundToLong()
+                                    val newStart = (dragBaseStart + deltaSec).coerceIn(0L, (durationSeconds - dragDur).coerceAtLeast(0L))
+                                    onUpdateClipRange(id, newStart, newStart + dragDur)
+                                }
+                            }
+                        )
                     }
             ) {
                 val safeDuration = durationSeconds.coerceAtLeast(1L).toFloat()

@@ -26,6 +26,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Update
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -78,6 +81,8 @@ fun DownloadProgressScreen(
     onDone: () -> Unit,
     onPlayClip: (Uri) -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
+    var logCopied by remember { mutableStateOf(false) }
     Scaffold(
         containerColor = FunkyColors.Background,
         topBar = {
@@ -293,6 +298,39 @@ fun DownloadProgressScreen(
                         fontSize = 12.sp,
                         color = FunkyColors.Cyan
                     )
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(state.errorLogText))
+                            logCopied = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, FunkyColors.Cyan.copy(alpha = 0.6f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = FunkyColors.Cyan, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (logCopied) "Log Copied" else "Copy Full Log", color = FunkyColors.Cyan, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onUpdateYtDlp,
+                        enabled = !state.isUpdatingYtDlp,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, FunkyColors.Warning.copy(alpha = 0.6f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Update, contentDescription = null, tint = FunkyColors.Warning, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state.isUpdatingYtDlp) "Updating..." else "Force Update yt-dlp", color = FunkyColors.Warning, fontSize = 12.sp)
+                    }
                 }
             }
 
