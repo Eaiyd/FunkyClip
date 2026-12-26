@@ -137,7 +137,7 @@ onOpenDownloads = vm::openDownloads,
                             onToggleAiProvider = vm::toggleAiProvider,
                             onSavePromptTemplate = vm::onSavePromptTemplate,
                             onCheckAppUpdate = vm::checkForAppUpdate,
-                            onDownloadInstallUpdate = vm::downloadAndInstallUpdate, aiProvider = uiState.aiProvider, aiApiKey = uiState.aiApiKey, aiBaseUrl = uiState.aiBaseUrl, aiModel = uiState.aiModel, aiDefaultPrompt = uiState.aiDefaultPrompt, onAiProviderChanged = vm::onAiProviderChanged, onAiApiKeyChanged = vm::onAiApiKeyChanged, onAiBaseUrlChanged = vm::onAiBaseUrlChanged, onAiModelChanged = vm::onAiModelChanged, onAiDefaultPromptChanged = vm::onAiDefaultPromptChanged,
+                            onDownloadInstallUpdate = vm::downloadAndInstallUpdate, aiProvider = uiState.aiProvider, aiApiKey = uiState.aiApiKey, aiBaseUrl = uiState.aiBaseUrl, aiModel = uiState.aiModel, aiDefaultPrompt = uiState.aiDefaultPrompt, onAiProviderChanged = vm::onAiProviderChanged, onAiApiKeyChanged = vm::onAiApiKeyChanged, onAiBaseUrlChanged = vm::onAiBaseUrlChanged, onAiModelChanged = vm::onAiModelChanged, onAiDefaultPromptChanged = vm::onAiDefaultPromptChanged, availableAiModels = uiState.availableAiModels, isFetchingAiModels = uiState.isFetchingAiModels, aiModelFetchMessage = uiState.aiModelFetchMessage, onFetchAiModels = vm::fetchAiModels,
                             onOpenUrl = { url -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
                         )
                     }
