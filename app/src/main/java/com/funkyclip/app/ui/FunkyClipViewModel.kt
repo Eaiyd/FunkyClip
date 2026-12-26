@@ -797,7 +797,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 AppScreen.HOME -> AppScreen.HOME
                 AppScreen.CLIP_SETTINGS -> AppScreen.HOME
                 AppScreen.CLIP_LIST -> AppScreen.CLIP_SETTINGS
-                AppScreen.DOWNLOAD_PROGRESS -> AppScreen.CLIP_LIST
+                AppScreen.DOWNLOAD_PROGRESS -> if (it.previousScreen == AppScreen.HOME) AppScreen.HOME else AppScreen.CLIP_LIST
                 AppScreen.SETTINGS -> it.previousScreen.takeIf { prev -> prev != AppScreen.SETTINGS } ?: AppScreen.HOME
             }
             it.copy(currentScreen = target)
@@ -805,7 +805,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         refreshDiagnostics()
     }
 
-    fun openSettings() {
+    fun openDownloads() { refreshDiagnostics(); _uiState.update { it.copy(previousScreen = it.currentScreen, currentScreen = AppScreen.DOWNLOAD_PROGRESS) } } fun openSettings() {
         refreshDiagnostics()
         _uiState.update { it.copy(previousScreen = it.currentScreen, currentScreen = AppScreen.SETTINGS) }
     }
