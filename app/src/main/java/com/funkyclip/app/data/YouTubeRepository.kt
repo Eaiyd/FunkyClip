@@ -91,19 +91,10 @@ object YouTubeRepository {
         cachedAudioEnergy = null
     }
 
-    private fun hasRequiredRuntimeLibs(appCtx: Context): Boolean {
-        val pythonDir = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python")
-        val supportLib = File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib/libandroid-support.so")
-        return pythonDir.exists() && supportLib.exists()
-    }
-
-    private fun clearRuntimeState(appCtx: Context) {
-        listOf(File(appCtx.noBackupFilesDir, "youtubedl-android"), File(appCtx.filesDir, "youtubedl-android")).forEach {
-            if (it.exists()) it.deleteRecursively()
-        }
-        appCtx.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE).edit().clear().commit()
-    }
-
+        private fun findSupportLib(appCtx: Context): File? { val candidates = listOf(File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib/libandroid-support.so"), File(appCtx.filesDir, "youtubedl-android/packages/python/usr/lib/libandroid-support.so"), File(appCtx.applicationInfo.nativeLibraryDir, "libandroid-support.so")); candidates.firstOrNull { it.exists() }?.let { return it }; val pythonRoots = listOf(File(appCtx.noBackupFilesDir, "youtubedl-android/packages/python"), File(appCtx.filesDir, "youtubedl-android/packages/python")); for (root in pythonRoots) { if (root.exists()) { val found = root.walkTopDown().maxDepth(5).firstOrNull { it.isFile && it.name == "libandroid-support.so" }; if (found != null) return found } }; return null }
+    private fun hasRequiredRuntimeLibs(appCtx: Context): Boolean = findSupportLib(appCtx) != null
+    private fun clearRuntimeState(appCtx: Context) { val targets = listOf(File(appCtx.noBackupFilesDir, "youtubedl-android"), File(appCtx.filesDir, "youtubedl-android")); val cleared = targets.map { dir -> if (dir.exists()) "${dir.absolutePath} (deleted=${dir.deleteRecursively()})" else "${dir.absolutePath} (missing)" }; val prefsCleared = appCtx.getSharedPreferences("youtubedl-android", Context.MODE_PRIVATE).edit().clear().commit(); ErrorLogStore.append(appCtx, "RUNTIME_CLEAR", "Cleared runtime state: ${cleared.joinToString(", ")}; prefsCleared=$prefsCleared") }
+    
     private fun isStreamBlockedOr403(rawMessage: String): Boolean {
         val lower = rawMessage.lowercase()
         return lower.contains("http error 403") ||
@@ -126,16 +117,7 @@ object YouTubeRepository {
 
     suspend fun ensureInitialized(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
-        if (isInitialized && hasRequiredRuntimeLibs(appCtx)) return@withContext Result.success(Unit)
-        initMutex.withLock {
-            if (isInitialized && hasRequiredRuntimeLibs(appCtx)) return@withContext Result.success(Unit)
-            try {
-                if (!hasRequiredRuntimeLibs(appCtx)) clearRuntimeState(appCtx)
-                YoutubeDL.getInstance().init(appCtx)
-                FFmpeg.getInstance().init(appCtx)
-                if (!hasRequiredRuntimeLibs(appCtx)) {
-                    throw IOException("Missing Python runtime library libandroid-support.so after initialization.")
-                }
+        if (isInitialized) return@withContext Result.success(Unit); initMutex.withLock { if (isInitialized) return@withContext Result.success(Unit); try { YoutubeDL.getInstance().init(appCtx); FFmpeg.getInstance().init(appCtx); if (findSupportLib(appCtx) == null) { ErrorLogStore.append(appCtx, "INIT_WARN", "libandroid-support.so not found in standard paths after init (nativeLibraryDir=${appCtx.applicationInfo.nativeLibraryDir}); continuing anyway.") }
                 isInitialized = true
                 initError = null
                 Result.success(Unit)
@@ -156,9 +138,7 @@ object YouTubeRepository {
                 streamCache = null
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
-                if (!hasRequiredRuntimeLibs(appCtx)) {
-                    throw IOException("libandroid-support.so still missing after clean re-extraction (nativeLibraryDir=${appCtx.applicationInfo.nativeLibraryDir}).")
-                }
+                if (findSupportLib(appCtx) == null) { ErrorLogStore.append(appCtx, "REPAIR_YTDLP_WARN", "libandroid-support.so not found in standard paths after clean re-extraction (nativeLibraryDir=${appCtx.applicationInfo.nativeLibraryDir}); continuing anyway.") }
                 isInitialized = true
                 initError = null
                 val version = getInstalledVersion(appCtx)
