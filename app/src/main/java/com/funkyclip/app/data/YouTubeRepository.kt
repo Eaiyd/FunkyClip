@@ -128,13 +128,13 @@ object YouTubeRepository {
             }
         }
     }
-
+    private fun resetSingletonInitializedFlag(target: Any, label: String): String = try { val field = target.javaClass.getDeclaredField("initialized"); field.isAccessible = true; val prev = field.getBoolean(target); field.setBoolean(target, false); "$label.initialized:$prev->false" } catch (e: Exception) { "$label.initialized reset failed: ${e.javaClass.simpleName}: ${e.message.orEmpty()}" }; private fun resetRuntimeSingletons(appCtx: Context) { val ytRes = resetSingletonInitializedFlag(YoutubeDL.getInstance(), "YoutubeDL"); val ffRes = resetSingletonInitializedFlag(FFmpeg.getInstance(), "FFmpeg"); ErrorLogStore.append(appCtx, "RUNTIME_RESET", "$ytRes; $ffRes") }
     suspend fun repairYtDlpRuntime(context: Context): Result<String> = withContext(Dispatchers.IO) {
         initMutex.withLock {
             try {
                 val appCtx = context.applicationContext
                 clearRuntimeState(appCtx)
-                isInitialized = false
+                isInitialized = false; resetRuntimeSingletons(appCtx)
                 streamCache = null
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
