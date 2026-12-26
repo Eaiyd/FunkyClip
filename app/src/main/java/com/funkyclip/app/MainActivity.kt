@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
                             onFetchVideo = vm::fetchVideo,
                             onContinue = vm::openClipSettings,
                             onOpenSettings = vm::openSettings,
+onOpenDownloads = vm::openDownloads,
+                            
                             onUpdateYtDlp = vm::updateYtDlp,
                             onPreviewVideo = { url -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
                         )
