@@ -77,7 +77,7 @@ data class FunkyUiState(
     val timelineLabel: String = "Clip Timeline",
     val audioEnergyPoints: List<ReplayRanker.HeatmapPoint> = emptyList(),
     val aiProviders: List<AiProviderConfig> = emptyList(),
-    val promptTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE,
+    val promptTemplate: String = AiProviderStore.DEFAULT_PROMPT_TEMPLATE, val aiProvider: com.funkyclip.app.data.AiPromptClipFinder.Provider = com.funkyclip.app.data.AiPromptClipFinder.Provider.GEMINI, val aiApiKey: String = "", val aiBaseUrl: String = "", val aiModel: String = PrefsStore.DEFAULT_AI_MODEL, val aiDefaultPrompt: String = PrefsStore.DEFAULT_AI_PROMPT, val cropMode: com.funkyclip.app.data.CropMode = com.funkyclip.app.data.CropMode.ORIGINAL, val prefer1080p: Boolean = false, val aiPromptInput: String = PrefsStore.DEFAULT_AI_PROMPT, val isFindingAiClips: Boolean = false, val aiFinderMessage: String? = null,
     val fetchedModels: List<String> = emptyList(),
     val isFetchingModels: Boolean = false,
     val aiModelFetchMessage: String? = null,
@@ -140,7 +140,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 captionLanguage = AiProviderStore.getCaptionLanguage(ctx),
                 viralStyle = AiProviderStore.getViralStyle(ctx),
                 promptTemplate = AiProviderStore.getPromptTemplate(ctx),
-                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx)
+                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx), aiProvider = PrefsStore.getAiProvider(ctx), aiApiKey = PrefsStore.getAiApiKey(ctx), aiBaseUrl = PrefsStore.getAiBaseUrl(ctx), aiModel = PrefsStore.getAiModel(ctx), aiDefaultPrompt = PrefsStore.getAiDefaultPrompt(ctx), aiPromptInput = PrefsStore.getAiDefaultPrompt(ctx), cropMode = PrefsStore.getCropMode(ctx), prefer1080p = PrefsStore.isPrefer1080p(ctx), aspectRatio = if (PrefsStore.getCropMode(ctx) == com.funkyclip.app.data.CropMode.ORIGINAL) AspectRatioOption.ORIGINAL_16_9 else AspectRatioOption.CROP_9_16, resolution = if (PrefsStore.isPrefer1080p(ctx)) ResolutionOption.P1080 else ResolutionOption.P720
             )
         }
         val restored = DownloadForegroundService.restoreSavedQueue(ctx)
@@ -285,12 +285,12 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { st ->
             st.copy(
                 clips = st.clips.map { if (it.id == clipId) it.copy(feedbackVote = newVote) else it },
-                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx)
+                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx), aiProvider = PrefsStore.getAiProvider(ctx), aiApiKey = PrefsStore.getAiApiKey(ctx), aiBaseUrl = PrefsStore.getAiBaseUrl(ctx), aiModel = PrefsStore.getAiModel(ctx), aiDefaultPrompt = PrefsStore.getAiDefaultPrompt(ctx), aiPromptInput = PrefsStore.getAiDefaultPrompt(ctx), cropMode = PrefsStore.getCropMode(ctx), prefer1080p = PrefsStore.isPrefer1080p(ctx), aspectRatio = if (PrefsStore.getCropMode(ctx) == com.funkyclip.app.data.CropMode.ORIGINAL) AspectRatioOption.ORIGINAL_16_9 else AspectRatioOption.CROP_9_16, resolution = if (PrefsStore.isPrefer1080p(ctx)) ResolutionOption.P1080 else ResolutionOption.P720
             )
         }
     }
 
-    fun clearTasteMemory() {
+    fun onAiProviderChanged(p: com.funkyclip.app.data.AiPromptClipFinder.Provider) { PrefsStore.setAiProvider(getApplication(), p); _uiState.update { it.copy(aiProvider = p) } }; fun onAiApiKeyChanged(v: String) { PrefsStore.setAiApiKey(getApplication(), v); _uiState.update { it.copy(aiApiKey = v) } }; fun onAiBaseUrlChanged(v: String) { PrefsStore.setAiBaseUrl(getApplication(), v); _uiState.update { it.copy(aiBaseUrl = v) } }; fun onAiModelChanged(v: String) { PrefsStore.setAiModel(getApplication(), v); _uiState.update { it.copy(aiModel = v) } }; fun onAiDefaultPromptChanged(v: String) { PrefsStore.setAiDefaultPrompt(getApplication(), v); _uiState.update { it.copy(aiDefaultPrompt = v, aiPromptInput = v) } }; fun onAiPromptInputChanged(v: String) { _uiState.update { it.copy(aiPromptInput = v) } }; fun onCropModeChanged(m: com.funkyclip.app.data.CropMode) { PrefsStore.setCropMode(getApplication(), m); _uiState.update { it.copy(cropMode = m, aspectRatio = if (m == com.funkyclip.app.data.CropMode.ORIGINAL) AspectRatioOption.ORIGINAL_16_9 else AspectRatioOption.CROP_9_16) } }; fun onPrefer1080pChanged(e: Boolean) { PrefsStore.setPrefer1080p(getApplication(), e); _uiState.update { it.copy(prefer1080p = e, resolution = if (e) ResolutionOption.P1080 else ResolutionOption.P720) } }; fun findClipsWithAiPrompt() { val st = _uiState.value; val meta = st.videoMetadata ?: return; if (st.isFindingAiClips) return; if (st.aiApiKey.isBlank()) { _uiState.update { it.copy(aiFinderMessage = "Please set your AI API key in Settings first.") }; return }; val promptText = st.aiPromptInput.trim().ifBlank { st.aiDefaultPrompt }; _uiState.update { it.copy(isFindingAiClips = true, aiFinderMessage = "Finding clips with AI...") }; viewModelScope.launch { val ctx = getApplication<Application>(); val rawSrt = YouTubeRepository.fetchCaptionsRaw(ctx, meta, st.captionLanguage); val heatmapSummary = meta.heatmap.take(8).joinToString(", ") { "${it.startSeconds}s" }; val transcriptExcerpt = rawSrt?.take(4000).orEmpty(); val cfg = com.funkyclip.app.data.AiPromptClipFinder.Config(provider = st.aiProvider, apiKey = st.aiApiKey, model = st.aiModel.ifBlank { PrefsStore.DEFAULT_AI_MODEL }, baseUrl = st.aiBaseUrl.trim().ifBlank { null }); com.funkyclip.app.data.AiPromptClipFinder.findClips(cfg, promptText, meta.title, meta.durationSeconds.toDouble(), heatmapSummary, transcriptExcerpt).fold(onSuccess = { list -> if (list.isEmpty()) { _uiState.update { it.copy(isFindingAiClips = false, aiFinderMessage = "AI returned no clip suggestions for this prompt.") } } else { val added = list.mapIndexed { i, s -> ClipDraft(id = UUID.randomUUID().toString(), number = st.clips.size + i + 1, startSeconds = s.startSec.toLong(), endSeconds = s.endSec.toLong(), hookTitle = s.title.ifBlank { null }, viralReason = s.reason.ifBlank { "AI prompt suggestion" }, cropPosition = st.defaultCropPosition) }; val merged = renumberClips((st.clips + added).sortedBy { it.startSeconds }); _uiState.update { it.copy(isFindingAiClips = false, clips = merged, clipErrors = validateDrafts(merged, meta.durationSeconds), aiFinderMessage = "Added ${added.size} AI clip suggestion${if (added.size == 1) "" else "s"}!") } } }, onFailure = { err -> _uiState.update { it.copy(isFindingAiClips = false, aiFinderMessage = "AI failed: ${err.message ?: "Unknown error"}") } }) } }; fun clearTasteMemory() {
         TasteMemoryStore.clearAll(getApplication())
         _uiState.update { it.copy(tasteMemoryCount = 0) }
     }
@@ -855,7 +855,7 @@ class FunkyClipViewModel(application: Application) : AndroidViewModel(applicatio
                 errorLogText = ErrorLogStore.readAll(ctx),
                 ytDlpVersion = YouTubeRepository.getInstalledVersion(ctx),
                 ytDlpLastUpdated = PrefsStore.getLastYtDlpUpdate(ctx),
-                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx)
+                tasteMemoryCount = TasteMemoryStore.getTotalCount(ctx), aiProvider = PrefsStore.getAiProvider(ctx), aiApiKey = PrefsStore.getAiApiKey(ctx), aiBaseUrl = PrefsStore.getAiBaseUrl(ctx), aiModel = PrefsStore.getAiModel(ctx), aiDefaultPrompt = PrefsStore.getAiDefaultPrompt(ctx), aiPromptInput = PrefsStore.getAiDefaultPrompt(ctx), cropMode = PrefsStore.getCropMode(ctx), prefer1080p = PrefsStore.isPrefer1080p(ctx), aspectRatio = if (PrefsStore.getCropMode(ctx) == com.funkyclip.app.data.CropMode.ORIGINAL) AspectRatioOption.ORIGINAL_16_9 else AspectRatioOption.CROP_9_16, resolution = if (PrefsStore.isPrefer1080p(ctx)) ResolutionOption.P1080 else ResolutionOption.P720
             )
         }
     }
