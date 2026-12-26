@@ -12,8 +12,8 @@ android {
         applicationId = "com.funkyclip.app"
         minSdk = 26
         targetSdk = 35
-       versionCode = 15
-       versionName = "1.5.2" 
+        versionCode = 16
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -101,6 +101,8 @@ dependencies {
 
     implementation(libs.youtubedl.android.library)
     implementation(libs.youtubedl.android.ffmpeg)
+
+    implementation("com.google.mlkit:face-detection:16.1.7")
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
