@@ -15,17 +15,27 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * On-device AI Face-Track smart reframing processor.
+ * On-device Hybrid Motion + Main Character Auto-Tracking smart reframing processor.
  *
- * Samples video frames at ~2 fps using [MediaMetadataRetriever], runs ML Kit Face Detection
- * in fast mode, tracks the largest detected face, applies gap-hold + EMA smoothing + deadzone
- * hysteresis, and produces a crisp FFmpeg 9:16 crop + Lanczos scale filter expression.
+ * Samples video frames at ~3 fps using [MediaMetadataRetriever], downscales each frame to a
+ * compact 160x90 grayscale grid, and computes frame-to-frame absolute luminance difference
+ * weighted across horizontal columns to locate the center of mass of movement/speed.
+ *
+ * When motion energy is very low (e.g. talking heads or static scenes), ML Kit Face Detection
+ * runs as a secondary boost so subjects remain smoothly locked. Velocity-adaptive EMA smoothing
+ * and deadzone hysteresis produce crisp FFmpeg 9:16 crop + Lanczos scale filter expressions.
  */
 object SmartReframeProcessor {
 
-    private const val DEFAULT_SAMPLE_INTERVAL_MS = 500L
+    private const val DEFAULT_SAMPLE_INTERVAL_MS = 333L
     private const val DEFAULT_EMA_ALPHA = 0.28f
+    private const val MAX_ADAPTIVE_ALPHA = 0.72f
     private const val DEFAULT_DEADZONE = 0.03f
+    private const val MOTION_GRID_WIDTH = 160
+    private const val MOTION_GRID_HEIGHT = 90
+    private const val PIXEL_DIFF_THRESHOLD = 18
+    private const val LOW_MOTION_ENERGY_THRESHOLD = 4.5f
+    private const val HIGH_VELOCITY_DELTA = 0.18f
     private const val OUTPUT_WIDTH = 1080
     private const val OUTPUT_HEIGHT = 1920
 
@@ -34,12 +44,33 @@ object SmartReframeProcessor {
         val centerX: Float // Normalized horizontal center in [0f..1f]
     )
 
+    private data class MotionEstimate(
+        val centerX: Float?,
+        val meanEnergy: Float
+    )
+
     /**
-     * Analyzes [videoPath] and returns smoothed horizontal face-tracking keyframes
-     * sampled roughly twice per second. Returns an empty list if no faces are detected
-     * or metadata cannot be read.
+     * Backward-compatible alias delegating to [analyzeSubjectMotion].
      */
     suspend fun analyzeFaces(
+        videoPath: String,
+        sampleIntervalMs: Long = DEFAULT_SAMPLE_INTERVAL_MS,
+        emaAlpha: Float = DEFAULT_EMA_ALPHA,
+        deadzone: Float = DEFAULT_DEADZONE
+    ): List<ReframeKeyframe> = analyzeSubjectMotion(
+        videoPath = videoPath,
+        sampleIntervalMs = sampleIntervalMs,
+        emaAlpha = emaAlpha,
+        deadzone = deadzone
+    )
+
+    /**
+     * Analyzes [videoPath] using hybrid luminance-motion center-of-mass tracking with
+     * ML Kit Face Detection as a low-motion secondary boost. Returns smoothed horizontal
+     * tracking keyframes sampled at ~3 fps, or an empty list if metadata cannot be read
+     * or no meaningful motion/subject is detected.
+     */
+    suspend fun analyzeSubjectMotion(
         videoPath: String,
         sampleIntervalMs: Long = DEFAULT_SAMPLE_INTERVAL_MS,
         emaAlpha: Float = DEFAULT_EMA_ALPHA,
@@ -66,16 +97,42 @@ object SmartReframeProcessor {
             if (durationMs <= 0L) return@withContext emptyList()
 
             val intervalMs = sampleIntervalMs.coerceAtLeast(100L)
+            val pixels = IntArray(MOTION_GRID_WIDTH * MOTION_GRID_HEIGHT)
+            var prevLuma: ByteArray? = null
             var tMs = 0L
+
             while (tMs <= durationMs) {
                 val frame = retriever.getFrameAtTime(
                     tMs * 1000L,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC
                 )
                 val centerX = if (frame != null) {
+                    var scaled: Bitmap? = null
                     try {
-                        detectLargestFaceCenterX(detector, frame)
+                        scaled = Bitmap.createScaledBitmap(
+                            frame,
+                            MOTION_GRID_WIDTH,
+                            MOTION_GRID_HEIGHT,
+                            false
+                        )
+                        val currLuma = extractGrayscaleLuma(scaled, pixels)
+                        val prev = prevLuma
+                        val motion = if (prev != null) {
+                            computeMotionCenterOfMass(prev, currLuma)
+                        } else {
+                            MotionEstimate(centerX = null, meanEnergy = 0f)
+                        }
+                        prevLuma = currLuma
+
+                        when {
+                            motion.meanEnergy >= LOW_MOTION_ENERGY_THRESHOLD && motion.centerX != null ->
+                                motion.centerX
+                            else -> detectLargestFaceCenterX(detector, frame) ?: motion.centerX
+                        }
                     } finally {
+                        if (scaled != null && scaled !== frame && !scaled.isRecycled) {
+                            scaled.recycle()
+                        }
                         if (!frame.isRecycled) frame.recycle()
                     }
                 } else {
@@ -102,17 +159,22 @@ object SmartReframeProcessor {
         val firstDetected = rawSamples.firstNotNullOfOrNull { it.second }
             ?: return@withContext emptyList()
 
-        // Gap-hold + EMA smoothing + deadzone to eliminate jittery panning
+        // Gap-hold + velocity-adaptive EMA smoothing + deadzone hysteresis
         var heldCenterX = firstDetected.coerceIn(0f, 1f)
         var smoothedCenterX = heldCenterX
         var lastEmittedCenterX = heldCenterX
+        val baseAlpha = emaAlpha.coerceIn(0.05f, 0.95f)
         val result = mutableListOf<ReframeKeyframe>()
 
         for ((timeSec, detectedX) in rawSamples) {
             if (detectedX != null) {
                 heldCenterX = detectedX.coerceIn(0f, 1f)
             }
-            smoothedCenterX += emaAlpha * (heldCenterX - smoothedCenterX)
+            val delta = abs(heldCenterX - smoothedCenterX)
+            val velocityFactor = (delta / HIGH_VELOCITY_DELTA).coerceIn(0f, 1f)
+            val adaptiveAlpha = baseAlpha + (MAX_ADAPTIVE_ALPHA - baseAlpha) * velocityFactor
+            smoothedCenterX += adaptiveAlpha * (heldCenterX - smoothedCenterX)
+
             if (result.isEmpty() || abs(smoothedCenterX - lastEmittedCenterX) >= deadzone) {
                 lastEmittedCenterX = smoothedCenterX.coerceIn(0f, 1f)
                 result.add(ReframeKeyframe(timeSec = timeSec, centerX = lastEmittedCenterX))
@@ -126,6 +188,67 @@ object SmartReframeProcessor {
         }
 
         result
+    }
+
+    /**
+     * Converts a scaled [bitmap] into a flat grayscale luminance array (0..255).
+     */
+    private fun extractGrayscaleLuma(bitmap: Bitmap, pixelBuffer: IntArray): ByteArray {
+        val w = MOTION_GRID_WIDTH
+        val h = MOTION_GRID_HEIGHT
+        bitmap.getPixels(pixelBuffer, 0, w, 0, 0, w, h)
+        val luma = ByteArray(w * h)
+        for (i in pixelBuffer.indices) {
+            val c = pixelBuffer[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            // Integer approximation of Rec. 601 luma
+            luma[i] = ((r * 77 + g * 150 + b * 29) shr 8).toByte()
+        }
+        return luma
+    }
+
+    /**
+     * Computes frame-to-frame absolute luminance difference weighted across horizontal columns
+     * to find the center of mass of movement.
+     */
+    private fun computeMotionCenterOfMass(prevLuma: ByteArray, currLuma: ByteArray): MotionEstimate {
+        val w = MOTION_GRID_WIDTH
+        val h = MOTION_GRID_HEIGHT
+        val columnEnergy = FloatArray(w)
+        var totalDiff = 0.0
+        var activeWeight = 0.0
+        var weightedColumnSum = 0.0
+
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                val idx = rowOffset + x
+                val diff = abs((currLuma[idx].toInt() and 0xFF) - (prevLuma[idx].toInt() and 0xFF))
+                totalDiff += diff
+                if (diff >= PIXEL_DIFF_THRESHOLD) {
+                    columnEnergy[x] += diff.toFloat()
+                }
+            }
+        }
+
+        val meanEnergy = (totalDiff / (w * h)).toFloat()
+        for (x in 0 until w) {
+            val energy = columnEnergy[x]
+            if (energy > 0f) {
+                val wVal = energy.toDouble()
+                activeWeight += wVal
+                weightedColumnSum += wVal * (x + 0.5) / w.toDouble()
+            }
+        }
+
+        val centerX = if (activeWeight > 0.0 && meanEnergy >= LOW_MOTION_ENERGY_THRESHOLD) {
+            (weightedColumnSum / activeWeight).toFloat().coerceIn(0f, 1f)
+        } else {
+            null
+        }
+        return MotionEstimate(centerX = centerX, meanEnergy = meanEnergy)
     }
 
     /**
@@ -205,7 +328,7 @@ object SmartReframeProcessor {
     }
 
     private fun pixelOffsetX(centerX: Float, cropW: Int, maxOffsetX: Int): Int {
-        // Map normalized face center into crop left-edge offset using source width
+        // Map normalized subject center into crop left-edge offset using source width
         val sourceW = maxOffsetX + cropW
         val rawLeft = (centerX.coerceIn(0f, 1f) * sourceW - cropW / 2f).roundToInt()
         return rawLeft.coerceIn(0, maxOffsetX)
