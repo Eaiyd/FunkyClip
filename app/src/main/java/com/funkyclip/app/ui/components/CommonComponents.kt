@@ -7,7 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
+import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -197,8 +197,8 @@ fun VideoPreviewShimmerCard(modifier: Modifier = Modifier) {
 
 @Composable
 fun FrogLogo(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.size(34.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = modifier.size(30.dp)) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Canvas(modifier = Modifier.size(30.dp)) {
         val w = size.width
         val h = size.height
         val frogGreen = Color(0xFF2ECC71)
@@ -246,5 +246,5 @@ fun FrogLogo(modifier: Modifier = Modifier) {
         }
         drawPath(path = play, color = ember)
     }
-    Text(text = "v${BuildConfig.VERSION_NAME}", fontSize = 6.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF7A45), maxLines = 1, modifier = Modifier.align(Alignment.BottomCenter).background(Color(0xE60D0E12), RoundedCornerShape(3.dp)).padding(horizontal = 2.dp)) }
+    Text(text = "v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF7A45), maxLines = 1, modifier = Modifier.background(Color(0xE60D0E12), RoundedCornerShape(999.dp)).border(1.dp, Color(0xFFFF5722), RoundedCornerShape(999.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) }
 }
